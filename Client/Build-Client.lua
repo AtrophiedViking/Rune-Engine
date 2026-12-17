@@ -15,7 +15,8 @@ project "Client"
       "../Core/Platform/Client",
       "../vendor/GameNetworkingSockets/include",
       "../vendor/glm",
-      "../vender/GLFW/include",
+      "$(VULKAN_SDK)/Include",
+      "../vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/VMA/include",
@@ -23,15 +24,22 @@ project "Client"
       "../Vendor/simdjson/include"
 
    }
+   
+   libdirs
+   {
+      "$(VULKAN_SDK)/Lib"
+   }
 
    links
    {
-    "Core"
+    "Core",
+    "vulkan-1",
    }
-
+    
    defines
    {
-     "FASTGLTF_HEADER_ONLY"
+     "FASTGLTF_HEADER_ONLY",
+     "GLFW_INCLUDE_NONE"
    }
 
    targetdir ("../Binaries/" .. OutputDir .. "/%{prj.name}")

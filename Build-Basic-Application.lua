@@ -10,6 +10,7 @@ workspace "Basic-Application"
 
 OutputDir = "%{cfg.system}-%{cfg.architecture}/%{cfg.buildcfg}"
 NetworkingBinDir = "vendor/GameNetworkingSockets/bin/%{cfg.system}/%{cfg.buildcfg}"
+VULKAN_SDK = os.getenv("VULKAN_SDK")
 
 group "App"
    include "Core/Build-Core.lua"

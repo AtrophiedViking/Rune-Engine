@@ -5,7 +5,9 @@ project "Core"
    targetdir "Binaries/%{cfg.buildcfg}"
    staticruntime "off"
 
-   files { "Source/**.h", "Source/**.cpp", "Platform/Client/**.h", "Platform/Client/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp", }
+   files { "Source/**.h", "Source/**.cpp", "Platform/Client/**.h", "Platform/Client/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp", "../Vendor/glfw/include/**.h", "../Vendor/glfw/src/context.c",
+        "../Vendor/glfw/src/init.c", "../Vendor/glfw/src/input.c", "../Vendor/glfw/src/monitor.c", "../Vendor/glfw/src/null_init.c", "../Vendor/glfw/src/null_monitor.c", "../Vendor/glfw/src/null_window.c", "../Vendor/glfw/src/null_joystick.c", 
+        "../Vendor/glfw/src/platform.c", "../Vendor/glfw/src/vulkan.c", "../Vendor/glfw/src/window.c"}
 
    includedirs
    {
@@ -14,7 +16,8 @@ project "Core"
 	  -- Include
       "../Vendor/GameNetworkingSockets/include",
       "../Vendor/glm",
-      "../Vender/GLFW/include",
+      "$(VULKAN_SDK)/Include",
+      "../Vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/VMA/include",
@@ -36,8 +39,22 @@ project "Core"
 
    filter "system:windows"
        systemversion "latest"
-       defines { "PLATFORM_WINDOWS" }
+       defines { "PLATFORM_WINDOWS", "_GLFW_WIN32", "_CRT_SECURE_NO_WARNINGS" }
        buildoptions { "/utf-8" }
+
+      files
+      {
+         "../Vendor/GLFW/src/win32_init.c",
+         "../Vendor/GLFW/src/win32_joystick.c",
+         "../Vendor/GLFW/src/win32_module.c",
+         "../Vendor/GLFW/src/win32_monitor.c",
+         "../Vendor/GLFW/src/win32_time.c",
+         "../Vendor/GLFW/src/win32_thread.c",
+         "../Vendor/GLFW/src/win32_window.c",
+         "../Vendor/GLFW/src/wgl_context.c",
+         "../Vendor/GLFW/src/egl_context.c",
+         "../Vendor/GLFW/src/osmesa_context.c"
+      }
 
       postbuildcommands 
 	  {
