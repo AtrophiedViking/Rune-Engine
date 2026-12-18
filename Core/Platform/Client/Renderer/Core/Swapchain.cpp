@@ -20,7 +20,8 @@ namespace Rune
 		m_Owner = window;
 		
 		VkSurfaceCapabilitiesKHR surfaceCaps{};
-		RUNE_ASSERT(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(Application::Get().RendererGet().PhysicalDeviceGet(), window->SurfaceGet(), &surfaceCaps) == VK_SUCCESS, "Failed to get surface capabilities!");
+		VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(Application::Get().RendererGet().PhysicalDeviceGet(), window->SurfaceGet(), &surfaceCaps);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to get surface capabilities!");
 
 		VkExtent2D swapchainExtent{ surfaceCaps.currentExtent };
 		if (surfaceCaps.currentExtent.width == 0xFFFFFFFF) {
@@ -41,7 +42,8 @@ namespace Rune
 			.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
 			.presentMode = VK_PRESENT_MODE_FIFO_KHR
 		};
-		RUNE_ASSERT(vkCreateSwapchainKHR(Application::Get().RendererGet().LogicalDeviceGet(), &swapchainCreateInfo, nullptr, &m_Handle) == VK_SUCCESS, "Failed to create swapchain!");
+		result = vkCreateSwapchainKHR(Application::Get().RendererGet().LogicalDeviceGet(), &swapchainCreateInfo, nullptr, &m_Handle);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to create swapchain!");
 
 		RUNE_DEBUG("Created New Swapchain!");
 

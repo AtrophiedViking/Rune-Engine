@@ -6,6 +6,6 @@ namespace Rune
 	{
 	public:
 
-		Private:
+	private:
 	};
 }

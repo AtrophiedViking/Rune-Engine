@@ -121,7 +121,7 @@ namespace Rune
             // Push material to manager
             m_Materials.push_back(newMaterial);
             localToGlobalMaterialMap[i] = m_Materials.size() - 1;
-            RUNE_DEBUG("Created Material {}", m_Materials.size() - 1)
+            RUNE_DEBUG("Created Material {}", m_Materials.size() - 1);
         }
 
         // ---------------------------------------------------------
@@ -182,7 +182,7 @@ namespace Rune
         // newMesh.indexBuffer  = CreateVulkanBuffer(globalIndices.data(), globalIndices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
 
         m_Meshes.push_back(std::move(newMesh));
-        RUNE_DEBUG("Created Mesh {}", m_Meshes.size() - 1)
+        RUNE_DEBUG("Created Mesh {}", m_Meshes.size() - 1);
         return static_cast<AssetId>(m_Meshes.size() - 1);
 	}
 
