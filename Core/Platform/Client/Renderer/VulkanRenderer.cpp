@@ -43,7 +43,8 @@ namespace Rune
 		createInfo.enabledLayerCount = 0;
 		createInfo.ppEnabledLayerNames = nullptr;
 
-		RUNE_ASSERT(vkCreateInstance(&createInfo, nullptr, &m_Instance) == VK_SUCCESS,"Failed to create Vulkan instance!");
+		VkResult result = vkCreateInstance(&createInfo, nullptr, &m_Instance);
+		RUNE_ASSERT(result == VK_SUCCESS,"Failed to create Vulkan instance!");
 	}
 	void Renderer::InstanceDestroy()
 	{
@@ -74,7 +75,7 @@ namespace Rune
 		RUNE_ASSERT(queueFamilyCount > 0, "Failed to find any queue families!");
 		std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
 		vkGetPhysicalDeviceQueueFamilyProperties(m_PhysicalDevice, &queueFamilyCount, queueFamilies.data());
-		uint32_t m_queueFamilyIndex;
+		uint32_t m_queueFamilyIndex = UINT32_MAX;
 		for (uint32_t i = 0; i < queueFamilies.size(); i++)
 		{
 			if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
@@ -82,7 +83,8 @@ namespace Rune
 				break;
 			}
 		}
-		RUNE_ASSERT(glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, m_queueFamilyIndex), "Failed to find a queue family that supports presentation!");
+		bool hasDevice = glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, m_queueFamilyIndex);
+		RUNE_ASSERT(hasDevice, "Failed to find a queue family that supports presentation!");
 
 		const float qfpriorities{ 1.0f };
 		VkDeviceQueueCreateInfo queueCreateInfo{
@@ -124,8 +126,8 @@ namespace Rune
 			.ppEnabledExtensionNames = deviceExtensions.data(),
 			.pEnabledFeatures = &enabledVk10Features
 		};
-
-		RUNE_ASSERT(vkCreateDevice(m_PhysicalDevice, &deviceCreateInfo, nullptr, &m_LogicalDevice) == VK_SUCCESS, "Failed to create logical device!");
+		VkResult result = vkCreateDevice(m_PhysicalDevice, &deviceCreateInfo, nullptr, &m_LogicalDevice);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to create logical device!");
 	}
 	void Renderer::LogicalDeviceDestroy()
 	{

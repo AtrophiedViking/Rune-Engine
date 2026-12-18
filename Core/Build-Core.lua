@@ -60,9 +60,19 @@ project "Core"
 	  {
 	    '{COPY} "../%{NetworkingBinDir}/GameNetworkingSockets.dll" "%{cfg.targetdir}"',
 	    '{COPY} "../%{NetworkingBinDir}/libcrypto-3-x64.dll" "%{cfg.targetdir}"',
-	    '{COPY} "../%{NetworkingBinDir}/libprotobufd.dll" "%{cfg.targetdir}"',
 	  }
 
+   filter { "system:windows", "configurations:Debug" }
+       postbuildcommands
+       {
+          '{COPY} "../%{NetworkingBinDir}/libprotobufd.dll" "%{cfg.targetdir}"'
+       }
+
+   filter { "system:windows", "configurations:Release" }
+       postbuildcommands
+       {
+          '{COPY} "../%{NetworkingBinDir}/libprotobuf.dll" "%{cfg.targetdir}"'
+       }
 
    filter "configurations:Debug"
        defines { "DEBUG" }

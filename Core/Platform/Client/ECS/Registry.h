@@ -6,6 +6,7 @@ namespace VECS
 	{
 	public:
 		EntityId Create();
+
         void Destroy(EntityId id);
 
         bool Alive(EntityId id) const;
