@@ -126,10 +126,12 @@ namespace Rune
 			// If no windows remain, stop the app
 			if (m_Windows.empty())
 			{
+				RUNE_DEBUG("No windows left - stopping");
 				Stop();
 				break;
 			}
 
+			RUNE_DEBUG("Processing {} window(s) in main loop", m_Windows.size());
 
 			float currentTime = TimeGet();
 			float timestep = glm::clamp(currentTime - lastTime, 0.001f, 0.1f);
@@ -139,18 +141,25 @@ namespace Rune
 			for (auto& win : m_Windows)
 			{
 				if (!win || !win->IsValid())
+				{
 					continue;
+				}
+
+				auto title = win->TitleGet();
 
 				// Layers attached to this window
+				RUNE_DEBUG("Processing {} - OnUpdate", title);
 				win->OnUpdate(timestep);
+
+				RUNE_DEBUG("Processing {} - OnRender", title);
 				win->OnRender();
 
 				// Platform-specific per-window update (swap/poll/etc.)
+				RUNE_DEBUG("Processing {} - Update", title);
 				win->Update();
+
+				RUNE_DEBUG("Finished {}", title);
 			}
-			// update primary window if present
-			if (!m_Windows.empty())
-				m_Windows.front()->Update();
 		}
 		vkDeviceWaitIdle(m_Renderer->LogicalDeviceGet());
 	}

@@ -3,6 +3,7 @@
 #include "Application-Client.h"
 #include "Renderer/VulkanRenderer.h"
 #include "Renderer/Core/Swapchain.h"
+#include "Renderer/Core/PipelineManager.h"
 #include "WindowEvents.h"
 #include "InputEvents.h"
 
@@ -120,20 +121,50 @@ namespace Rune
 
 	void Window::Update()
 	{
+		if (!m_Swapchain)
+			return;
 
+		// Create debug pipeline if not exists (for initial triangle rendering)
+		static bool s_PipelineCreated = false;
+		if (!s_PipelineCreated) {
+			auto& renderer = Rune::Application::Get().RendererGet();
+			auto* pipelineManager = renderer.PipelineManagerGet();
+			if (pipelineManager && !pipelineManager->HasPipeline(PipelineType::Debug)) {
+				pipelineManager->CreatePipeline(PipelineType::Debug, *m_Swapchain->ResourcesGet());
+				
+				// After pipeline is created, recreate framebuffers with the actual render pass
+				auto* pipeline = pipelineManager->GetPipeline(PipelineType::Debug);
+				if (pipeline && pipeline->IsValid()) {
+					m_Swapchain->RecreateFramebuffersAfterPipeline(pipeline->GetRenderPass());
+				}
+				
+				s_PipelineCreated = true;
+				RUNE_DEBUG("Debug pipeline created and framebuffers recreated");
+			}
+		}
+
+		// Call layers' OnRender if any exist
+		for (auto& layer : m_LayerStack) {
+			layer->OnRender();
+		}
+
+		// Present the swapchain
+		if (m_Swapchain)
+			m_Swapchain->Present();
 	}
 	void Window::Destroy()
 	{
 		if (!m_Handle)
 			return;
+
 		// Destroy layers first to ensure no layer calls GLFW during shutdown
 		m_LayerStack.clear();
+
 		// Then destroy the window handle
 		m_Swapchain = nullptr;
 		SurfaceDestroy(m_Handle);
 		glfwDestroyWindow(m_Handle);
 		m_Handle = nullptr;
-		RUNE_DEBUG("Destroyed Window!");
 	}
 
 	void Window::SurfaceCreate(GLFWwindow* m_Handle)

@@ -88,9 +88,10 @@ bool MenuLayer::OnWindowClosed(Rune::WindowClosedEvent& event)
 	if (event.WindowGet())
 	{
 		auto primary = Rune::Application::Get().WindowGet();
-		// if primary window closed -> stop app (will trigger cleanup / destructors)
+		// if primary window closed -> add to queue and stop app
 		if (primary && event.WindowGet() == primary.get())
 		{
+			Rune::Application::Get().WindowRequestClose(event.WindowGet());
 			Rune::Application::Get().Stop();
 		}
 		else

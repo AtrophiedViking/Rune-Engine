@@ -15,10 +15,12 @@ namespace Rune
 		void Destroy();
 		void Recreate();
 		void Present();
+		void RecreateFramebuffersAfterPipeline(VkRenderPass renderPass);
 
 	public:
 		VkSwapchainKHR HandleGet() const { return m_Handle; }
 		Window* OwnerGet() const { return (Window*)m_Owner; }
+		SwapchainResources* ResourcesGet() { return m_Resources.get(); }
 
 	private:
 		VkExtent2D m_Extent;
