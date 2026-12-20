@@ -59,17 +59,20 @@ bool LauncherLayer::OnKeyPressed(Rune::KeyPressedEvent& event)
 }
 
 bool LauncherLayer::OnWindowClosed(Rune::WindowClosedEvent& event)
-{
-	if (event.WindowGet())
 	{
-		auto primary = Rune::Application::Get().WindowGet();
-		
-		if (primary && event.WindowGet() == primary.get())
+		if (event.WindowGet())
 		{
-			Rune::Application::Get().Stop();
-		}
-		else
-		{
+			auto primary = Rune::Application::Get().WindowGet();
+
+			if (primary && event.WindowGet() == primary.get())
+			{
+				Rune::Application::Get().WindowRequestClose(event.WindowGet());
+				// Only stop if no other windows exist
+				if (Rune::Application::Get().WindowCount() <= 1)
+					Rune::Application::Get().Stop();
+			}
+			else
+			{
 			Rune::Application::Get().WindowRequestClose(event.WindowGet());
 		}
 	}

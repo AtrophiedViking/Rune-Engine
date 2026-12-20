@@ -42,6 +42,7 @@ namespace Rune {
 		Renderer& RendererGet() const { return *Get().m_Renderer; }
 		AssetManager& AssetManagerGet() const { return *Get().m_AssetManager; };
 		std::shared_ptr<Window> WindowGet() const { return m_Windows.empty() ? nullptr : m_Windows.front(); }
+		size_t WindowCount() const { return m_Windows.size(); }
 
 		static Application& Get();
 		static float TimeGet();

@@ -9,6 +9,10 @@ namespace Rune
 		ImagesAquire(swapchain.HandleGet());
 		ImageViewsCreate(swapchain.HandleGet());
 
+		// Set extent from window - framebuffers will be created later after render pass exists
+		m_Extent = { static_cast<uint32_t>(swapchain.OwnerGet()->GetFramebufferSize().x), 
+		             static_cast<uint32_t>(swapchain.OwnerGet()->GetFramebufferSize().y) };
+
 		DepthImageCreate(swapchain.OwnerGet());
 		DepthImageViewCreate();
 	}
@@ -16,6 +20,7 @@ namespace Rune
 	{
 		DepthImageViewDestroy();
 		DepthImageDestroy();
+		FramebuffersDestroy();
 		ImageViewsDestroy();
 	}
 	void SwapchainResources::ImagesAquire(VkSwapchainKHR swapchain)
@@ -110,6 +115,69 @@ namespace Rune
 
 	void SwapchainResources::Recreate(VkSwapchainKHR swapchain)
 	{
+		
+	}
 
+	void SwapchainResources::CreateFramebuffers(const std::vector<VkImageView>& imageViews, VkRenderPass renderPass, VkExtent2D extent)
+	{
+		m_Extent = extent;
+		m_Framebuffers.resize(imageViews.size());
+
+		for (size_t i = 0; i < imageViews.size(); i++)
+		{
+			VkFramebufferCreateInfo framebufferCreateInfo
+			{
+				.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+				.renderPass = renderPass,
+				.attachmentCount = 1,
+				.pAttachments = &imageViews[i],
+				.width = extent.width,
+				.height = extent.height,
+				.layers = 1
+			};
+
+			RUNE_ASSERT(vkCreateFramebuffer(Application::Get().RendererGet().LogicalDeviceGet(), &framebufferCreateInfo, nullptr, &m_Framebuffers[i]) == VK_SUCCESS, "Failed to create framebuffer!");
+		}
+
+		RUNE_DEBUG("Created {} framebuffers!", m_Framebuffers.size());
+	}
+
+	void SwapchainResources::RecreateFramebuffers(VkRenderPass renderPass)
+	{
+		// Wait for GPU to finish using old framebuffers
+		VkDevice logicalDevice = Application::Get().RendererGet().LogicalDeviceGet();
+		vkDeviceWaitIdle(logicalDevice);
+		
+		// Destroy old framebuffers
+		FramebuffersDestroy();
+		
+		// Create new framebuffers with the correct render pass
+		m_Framebuffers.resize(m_ImageViews.size());
+		
+		for (size_t i = 0; i < m_ImageViews.size(); i++)
+		{
+			VkFramebufferCreateInfo framebufferCreateInfo
+			{
+				.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+				.renderPass = renderPass,
+				.attachmentCount = 1,
+				.pAttachments = &m_ImageViews[i],
+				.width = m_Extent.width,
+				.height = m_Extent.height,
+				.layers = 1
+			};
+
+			RUNE_ASSERT(vkCreateFramebuffer(Application::Get().RendererGet().LogicalDeviceGet(), &framebufferCreateInfo, nullptr, &m_Framebuffers[i]) == VK_SUCCESS, "Failed to recreate framebuffer!");
+		}
+
+		RUNE_DEBUG("Recreated {} framebuffers with new render pass!", m_Framebuffers.size());
+	}
+
+	void SwapchainResources::FramebuffersDestroy()
+	{
+		for (VkFramebuffer framebuffer : m_Framebuffers)
+			vkDestroyFramebuffer(Application::Get().RendererGet().LogicalDeviceGet(), framebuffer, nullptr);
+
+		RUNE_DEBUG("Destroyed {} framebuffers!", m_Framebuffers.size());
 	}
 }

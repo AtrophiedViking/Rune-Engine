@@ -12,10 +12,13 @@ namespace Rune
 		PhysicalDevicePick();
 		LogicalDeviceCreate();
 		AllocatorCreate();
+	m_PipelineManager = std::make_unique<PipelineManager>(*this);
+	RUNE_DEBUG("PipelineManager initialized!");
 		RUNE_DEBUG("Renderer Initialized!");
 	}
 	Renderer::~Renderer()
 	{
+	m_PipelineManager = nullptr;
 		AllocatorDestroy();
 		LogicalDeviceDestroy();
 		InstanceDestroy();
@@ -75,21 +78,21 @@ namespace Rune
 		RUNE_ASSERT(queueFamilyCount > 0, "Failed to find any queue families!");
 		std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
 		vkGetPhysicalDeviceQueueFamilyProperties(m_PhysicalDevice, &queueFamilyCount, queueFamilies.data());
-		uint32_t m_queueFamilyIndex = UINT32_MAX;
+		m_QueueFamilyIndex = UINT32_MAX;
 		for (uint32_t i = 0; i < queueFamilies.size(); i++)
 		{
 			if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-				m_queueFamilyIndex = i;
+				m_QueueFamilyIndex = i;
 				break;
 			}
 		}
-		bool hasDevice = glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, m_queueFamilyIndex);
+		bool hasDevice = glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, m_QueueFamilyIndex);
 		RUNE_ASSERT(hasDevice, "Failed to find a queue family that supports presentation!");
 
 		const float qfpriorities{ 1.0f };
 		VkDeviceQueueCreateInfo queueCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-			.queueFamilyIndex = m_queueFamilyIndex,
+			.queueFamilyIndex = m_QueueFamilyIndex,
 			.queueCount = 1,
 			.pQueuePriorities = &qfpriorities
 		};
@@ -128,9 +131,80 @@ namespace Rune
 		};
 		VkResult result = vkCreateDevice(m_PhysicalDevice, &deviceCreateInfo, nullptr, &m_LogicalDevice);
 		RUNE_ASSERT(result == VK_SUCCESS, "Failed to create logical device!");
+		
+		// Now get the graphics queue after device is created
+		QueueCreate();
 	}
+	void Renderer::QueueCreate()
+	{
+		vkGetDeviceQueue(m_LogicalDevice, m_QueueFamilyIndex, 0, &m_GraphicsQueue);
+		RUNE_DEBUG("Graphics queue acquired!");
+		CreateCommandPool();
+	}
+	
+	void Renderer::CreateCommandPool()
+	{
+		VkCommandPoolCreateInfo poolInfo{};
+		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+		poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+		poolInfo.queueFamilyIndex = m_QueueFamilyIndex;
+		
+		VkResult result = vkCreateCommandPool(m_LogicalDevice, &poolInfo, nullptr, &m_CommandPool);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to create command pool!");
+		RUNE_DEBUG("Command pool created!");
+	}
+	
+	void Renderer::DestroyCommandPool()
+	{
+		vkDestroyCommandPool(m_LogicalDevice, m_CommandPool, nullptr);
+		m_CommandPool = VK_NULL_HANDLE;
+	}
+	
+	VkCommandBuffer Renderer::BeginCommandBuffer()
+	{
+		VkCommandBufferAllocateInfo allocInfo{};
+		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		allocInfo.commandPool = m_CommandPool;
+		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		allocInfo.commandBufferCount = 1;
+		
+		VkResult result = vkAllocateCommandBuffers(m_LogicalDevice, &allocInfo, &m_CommandBuffer);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to allocate command buffer!");
+		
+		VkCommandBufferBeginInfo beginInfo{};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = 0; // One-time use
+		
+		result = vkBeginCommandBuffer(m_CommandBuffer, &beginInfo);
+		RUNE_ASSERT(result == VK_SUCCESS, "Failed to begin command buffer!");
+		
+		return m_CommandBuffer;
+	}
+	
+	VkResult Renderer::SubmitCommandBuffer(VkSemaphore imageAvailableSemaphore, VkSemaphore renderFinishedSemaphore)
+	{
+		vkEndCommandBuffer(m_CommandBuffer); // MUST end before submit!
+		
+		VkPipelineStageFlags waitStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR;
+		
+		VkSubmitInfo submitInfo{};
+		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		submitInfo.waitSemaphoreCount = 1;
+		submitInfo.pWaitSemaphores = &imageAvailableSemaphore;
+		submitInfo.pWaitDstStageMask = &waitStageMask;
+		submitInfo.signalSemaphoreCount = 1;
+		submitInfo.pSignalSemaphores = &renderFinishedSemaphore;
+		submitInfo.commandBufferCount = 1;
+		submitInfo.pCommandBuffers = &m_CommandBuffer;
+		
+		VkResult result = vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+		
+		return result;
+	}
+	
 	void Renderer::LogicalDeviceDestroy()
 	{
+		DestroyCommandPool();
 		if (m_LogicalDevice)
 			vkDestroyDevice(m_LogicalDevice, nullptr);
 	}
