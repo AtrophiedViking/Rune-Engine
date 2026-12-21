@@ -13,6 +13,7 @@ public:
 
 	void OnEvent(Rune::Event& event) override;
 	void OnUpdate(float ts) override;
+	void OnImGuiRender() override;  // ImGui widget rendering
 private:
 	bool OnMouseMoved(Rune::MouseMovedEvent& event);
 	bool OnMouseButtonPressed(Rune::MouseButtonPressedEvent& event);

@@ -25,8 +25,30 @@ void LauncherLayer::OnEvent(Rune::Event& event)
 
 void LauncherLayer::OnUpdate(float ts)
 {
-
 }
+
+void LauncherLayer::OnImGuiRender()
+{
+    // Test ImGui widget - a simple button in the launcher window
+    static bool testOpen = false;
+    
+    if (ImGui::Button("Test ImGui Button")) {
+        testOpen = !testOpen;
+        RUNE_DEBUG("ImGui button clicked! testOpen={}", testOpen);
+    }
+    
+    // Show a status message
+    ImGui::Text("ImGui is working!");
+    ImGui::Text("Application running...");
+    ImGui::Separator();
+    
+    // Optional: collapsible test panel
+    if (ImGui::CollapsingHeader("Test Panel")) {
+        ImGui::Text("This confirms ImGui rendering pipeline is active.");
+        ImGui::SliderFloat("Test Float", &testOpen, 0.0f, 1.0f);
+    }
+}
+
 
 bool LauncherLayer::OnMouseMoved(Rune::MouseMovedEvent& event)
 {
