@@ -103,15 +103,20 @@ make -C build/gmake2 CONFIG=Debug
 
 ## GUI Integration Status
 
-**ImGui with Docking** - Implementation in progress
+**ImGui with Docking** - Partially implemented
 
-- ✅ Build config updated (`Core/Build-Core.lua`)
-- ✅ `Gui.h` / `Gui.cpp` stub with Vulkan backend hooks
-- ❌ Window integration (call `Gui::BeginFrame()` and `Gui::Render()`)
-- ❌ Per-layer GUI panels
-- ❌ Custom font assets folder
+| Component | Status | Notes |
+|-----------|--------|-------|
+| Build config | ✅ | `IMGUI_ENABLE_DOCKING` defined, sources included |
+| Gui class | ✅ | Init(), BeginFrame(), EndFrame() ready |
+| Window integration | ✅ | ImGui calls in update loop, docking enabled |
+| Layer hooks | ✅ | `OnImGuiRender()` virtual method available |
+| Vulkan rendering | ⚠️ | Stub - needs PipelineManager integration |
 
-**Next steps:** Integrate into `Window::OnRender()` loop.
+**Next steps:**
+1. Implement `Gui::EndFrame()` Vulkan submission (requires command buffer access)
+2. Add sample ImGui widgets to `LauncherLayer::OnImGuiRender()`
+3. Create font assets folder with `.ttf` files
 
 ---
 
