@@ -23,6 +23,7 @@ project "Core"
       "../Vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
+      "../Vendor/imgui/backends",
       "../Vendor/VMA/include",
       "../Vendor/fastgltf/include",
       "../Vendor/simdjson/include"
@@ -34,8 +35,7 @@ project "Core"
 
    defines
    {
-     "FASTGLTF_HEADER_ONLY",
-     "IMGUI_ENABLE_DOCKING"
+     "FASTGLTF_HEADER_ONLY"
    }
 
    targetdir ("../Binaries/" .. OutputDir .. "/%{prj.name}")

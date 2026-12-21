@@ -1,8 +1,8 @@
 #include "Gui.h"
-#include "VulkanRenderer.h"
+#include "../Renderer/VulkanRenderer.h"
 #include "Window.h"
-#include "Swapchain.h"
-#include "Log/log.h"
+#include "../Renderer/Core/Swapchain.h"
+#include "../Source/log/log.h"
 
 namespace Rune {
 
@@ -24,11 +24,7 @@ void Gui::Init(const GuiConfig& config)
     // Create ImGui context
     m_Context = ImGui::CreateContext();
     
-    // Enable docking if requested
-    if (config.EnableDocking) {
-        m_DockingEnabled = true;
-        ImGui::DockSpaceEnableDocking(ImGui::GetIO().MainWindowViewportId);
-    }
+    m_DockingEnabled = config.EnableDocking;
     
     // Setup style
     ImGui::StyleColorsDark();
@@ -36,12 +32,7 @@ void Gui::Init(const GuiConfig& config)
     // Configure IO
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    if (m_DockingEnabled) {
-        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        if (config.DockingAlwaysTabBar) {
-            io.ConfigFlags |= ImGuiConfigFlags_DockingAlwaysTabBar;
-        }
-    }
+    // Note: Docking is enabled by default in ImGui 1.90+
     
     // Load custom font or use default
     if (!config.FontPath.empty()) {
@@ -81,34 +72,43 @@ void Gui::SetFontAtlas(ImFontAtlas* atlas)
 
 void Gui::BeginFrame(GLFWwindow* window)
 {
-    // Update platform inputs
-    ImGui_ImplGlfw_NewFrame(window);
-    
-    // Begin new frame (widgets will be added by layers in OnImGuiRender)
+    ImGui_ImplGlfw_NewFrame();
+    ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
 }
 
 // Note: EndFrame is called from Window after all layers have rendered their widgets
 void Gui::EndFrame()
 {
-    // Build draw data from all ImGui widgets
     ImGui::Render();
-    
-    TODO("Integrate with Vulkan command buffer submission in Window::Update");
+    // TODO: Submit draw data to Vulkan command buffer - requires VkCommandBuffer access
 }
 
-void Gui::Render(Swapchain& swapchain, VkCommandBuffer cmdBuffer, 
-                 uint32_t imageIndex, VkPipelineLayout pipelineLayout)
+void Gui::BackendInit(GLFWwindow* window)
 {
-    // Setup ImGui rendering parameters for Vulkan
-    const VkRenderPass renderPass = swapchain.RenderPassGet();
+    ImGui_ImplGlfw_InitForVulkan(window, false);
     
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmdBuffer);
+    RUNE_DEBUG("ImGui GLFW backend initialized");
+}
+
+void Gui::RendererBackendInit(const ImGuiVulkanInitInfo& info)
+{
+    m_DescriptorPool = info.DescriptorPool;
+    m_PipelineLayout = info.PipelineLayout;
+    
+    if (ImGui_ImplVulkan_Init(&info)) {
+        RUNE_DEBUG("ImGui Vulkan backend initialized");
+    } else {
+        RUNE_ERROR("Failed to initialize ImGui Vulkan backend");
+    }
 }
 
 void Gui::Shutdown()
 {
     if (m_Context) {
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        
         ImGui::SetCurrentContext(m_Context);
         ImGui::DestroyContext(m_Context);
         m_Context = nullptr;

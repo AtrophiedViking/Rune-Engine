@@ -114,6 +114,10 @@ namespace Rune
 					window.RaiseEvent(event);
 				});
 		}
+		
+		// Initialize ImGui GLFW backend after window created
+		m_Gui->BackendInit(m_Handle);
+		
 		RUNE_DEBUG("Created New Window: \"{}\" ({}x{})", m_Config.Title, m_Config.Width, m_Config.Height);
 
 		SurfaceCreate(m_Handle);

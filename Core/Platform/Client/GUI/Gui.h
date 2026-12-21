@@ -22,8 +22,13 @@ public:
     Gui();
     ~Gui();
 
-    // Initialize ImGui context and Vulkan backend
     void Init(const GuiConfig& config = {});
+    
+    // Initialize GLFW backend (call after window created)
+    void BackendInit(GLFWwindow* window);
+    
+    // Initialize Vulkan renderer backend (requires pipeline manager access)
+    void RendererBackendInit(const ImGuiVulkanInitInfo& info);
     
     // Call once per frame before layer OnUpdate()
     void BeginFrame(GLFWwindow* window);

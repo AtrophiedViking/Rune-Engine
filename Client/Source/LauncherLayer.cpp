@@ -29,7 +29,6 @@ void LauncherLayer::OnUpdate(float ts)
 
 void LauncherLayer::OnImGuiRender()
 {
-    // Test ImGui widget - a simple button in the launcher window
     static bool testOpen = false;
     
     if (ImGui::Button("Test ImGui Button")) {
@@ -37,15 +36,13 @@ void LauncherLayer::OnImGuiRender()
         RUNE_DEBUG("ImGui button clicked! testOpen={}", testOpen);
     }
     
-    // Show a status message
     ImGui::Text("ImGui is working!");
     ImGui::Text("Application running...");
     ImGui::Separator();
     
-    // Optional: collapsible test panel
     if (ImGui::CollapsingHeader("Test Panel")) {
         ImGui::Text("This confirms ImGui rendering pipeline is active.");
-        ImGui::SliderFloat("Test Float", &testOpen, 0.0f, 1.0f);
+        ImGui::Checkbox("Test Checkbox", &testOpen);
     }
 }
 

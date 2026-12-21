@@ -19,6 +19,7 @@ project "Client"
       "../vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
+      "../Vendor/imgui/backends",
       "../Vendor/VMA/include",
       "../Vendor/fastgltf/include",
       "../Vendor/simdjson/include"
