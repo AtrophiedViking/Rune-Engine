@@ -23,19 +23,18 @@ public:
     ~Gui();
 
     void Init(const GuiConfig& config = {});
-    
-    // Initialize GLFW backend (call after window created)
     void BackendInit(GLFWwindow* window);
-    
-    // Initialize Vulkan renderer backend (requires pipeline manager access)
     void RendererBackendInit(ImGui_ImplVulkan_InitInfo& info);
     
-    // Call once per frame before layer OnUpdate()
+    // Begin/End ImGui frame processing
     void BeginFrame(GLFWwindow* window);
+    void EndFrame();  // Calls ImGui::Render()
     
-    // Call once per frame after all layers have rendered ImGui widgets
-    // Note: Currently stub - full Vulkan integration requires PipelineManager access
-    void EndFrame();
+    // Render ImGui widgets to Vulkan command buffer
+    void RenderToCmdBuffer(VkCommandBuffer cmdBuffer);
+    
+    // Show demo/debug windows
+    void ShowDemoWindow();
     
     // Shutdown and cleanup
     void Shutdown();

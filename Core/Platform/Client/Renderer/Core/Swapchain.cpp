@@ -199,7 +199,14 @@ namespace Rune
             vkCmdSetScissor(cmdBuffer, 0, 1, &scissor);
 			
             vkCmdDraw(cmdBuffer, 3, 1, 0, 0); // Draw triangle with 3 vertices
-			
+            
+            // Render ImGui widgets on top of scene content
+            Window* ownerWindow = OwnerGet();
+            if (ownerWindow) {
+                auto& gui = ownerWindow->GuiGet();
+                gui.RenderToCmdBuffer(cmdBuffer);
+            }
+            
             vkCmdEndRenderPass(cmdBuffer);
         } else {
             RUNE_WARN("Debug pipeline not available");

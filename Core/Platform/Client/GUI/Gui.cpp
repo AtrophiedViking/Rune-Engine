@@ -81,7 +81,24 @@ void Gui::BeginFrame(GLFWwindow* window)
 void Gui::EndFrame()
 {
     ImGui::Render();
-    // TODO: Submit draw data to Vulkan command buffer - requires VkCommandBuffer access
+}
+
+void Gui::ShowDemoWindow()
+{
+    ImGui::ShowDemoWindow();
+}
+
+void Gui::RenderToCmdBuffer(VkCommandBuffer cmdBuffer)
+{
+    // Get rendered draw data from ImGui
+    ImDrawData* drawData = const_cast<ImDrawData*>(ImGui::GetDrawData());
+    
+    if (drawData->CmdListsCount == 0) {
+        return; // Nothing to render
+    }
+    
+    // Render ImGui widgets to Vulkan command buffer
+    ImGui_ImplVulkan_RenderDrawData(drawData, cmdBuffer);
 }
 
 void Gui::BackendInit(GLFWwindow* window)

@@ -153,18 +153,21 @@ namespace Rune
 			}
 		}
 
-		// Call layers' OnRender if any exist
-		for (auto& layer : m_LayerStack) {
-			layer->OnRender();
-		}
+    // Begin ImGui frame for this render pass
+        m_Gui->BeginFrame(m_Handle);
+        
+        // Call layers' OnImGuiRender to build UI widgets
+        for (auto& layer : m_LayerStack) {
+            layer->OnImGuiRender();
+        }
+        
+        // End ImGui frame (calls ImGui::Render())
+        m_Gui->EndFrame();
 
-		// Present the swapchain
-		if (m_Swapchain)
-			m_Swapchain->Present();
-		
-		// Render ImGui after presenting (ImGui uses its own Vulkan submission)
-		m_Gui->EndFrame();
-	}
+        // Present the swapchain with rendering
+        if (m_Swapchain)
+            m_Swapchain->Present();
+    }
 	void Window::Destroy()
 	{
 		if (!m_Handle)

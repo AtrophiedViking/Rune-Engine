@@ -29,21 +29,10 @@ void LauncherLayer::OnUpdate(float ts)
 
 void LauncherLayer::OnImGuiRender()
 {
-    static bool testOpen = false;
+    // Show ImGui demo window to verify rendering works
+    ImGui::ShowDemoWindow();
     
-    if (ImGui::Button("Test ImGui Button")) {
-        testOpen = !testOpen;
-        RUNE_DEBUG("ImGui button clicked! testOpen={}", testOpen);
-    }
-    
-    ImGui::Text("ImGui is working!");
-    ImGui::Text("Application running...");
-    ImGui::Separator();
-    
-    if (ImGui::CollapsingHeader("Test Panel")) {
-        ImGui::Text("This confirms ImGui rendering pipeline is active.");
-        ImGui::Checkbox("Test Checkbox", &testOpen);
-    }
+    // TODO: Add custom launcher UI widgets here
 }
 
 
