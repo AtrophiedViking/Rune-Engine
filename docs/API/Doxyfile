@@ -1,0 +1,104 @@
+# Doxyfile for Rune Engine API Documentation
+# Generated from template and customized for C++20 projects
+
+# PROJECT INFORMATION
+PROJECT_NAME           = "Rune Engine"
+PROJECT_NUMBER         = "0.1.0"
+PROJECT_BRIEF          = "A Vulkan-based game engine with P2P networking support"
+PROJECT_LOGO           = ""
+OUTPUT_DIRECTORY       = output
+CREATE_SUBDIRS         = NO
+ALLOW_UNICODE_IN_OUTPUT= YES
+
+# OUTPUT FORMATS
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_RTF           = NO
+GENERATE_MAN           = NO
+GENERATE_PERLMOD       = NO
+GENERATE_XML           = YES
+XML_OUTPUT             = xml
+GENERATE_AUTOGEN_GRAPH = YES
+
+# C++20 SUPPORT
+C++                = YES
+MATERIALS_DOC      = YES
+
+# INPUT FILES
+INPUT                  = ../../Core ../../Client ../../Server
+RECURSIVE              = YES
+EXCLUDE                = ../../Vendor ../../Binaries build out
+EXCLUDE_SYMLINKS       = NO
+EXTENSION_MAPPING      = glsl=cpp
+FILE_PATTERNS          = *.h *.hpp *.c *.cc *.cpp *.cxx *.cu *.md
+SOURCE_BROWSER         = YES
+USE_MDFILE_AS_MAINPAGE = README.md
+
+# PARSING BEHAVIOR
+INLINE_SOURCES         = YES
+STRIP_CODE_COMMENTS    = YES
+REFERENCED_BY_RELATION = YES
+REFERENCES_RELATION    = YES
+CALLER_GRAPH           = YES
+CALLEE_GRAPH           = YES
+MAX_DOT_GRAPH_DEPTH    = 10
+SHOW_INCLUDE_FILES     = YES
+PERL_PATH              = "/usr/bin/perl"
+
+# C++ SPECIFIC
+CPP_CLI_SUPPORT        = NO
+SIP_SUPPORT            = NO
+IDL_PROPERTY_SUPPORT   = NO
+DISTRIBUTE_GROUP_DOC   = NO
+SUBGROUPING            = YES
+INLINE_GROUPED_CLASSES = YES
+
+# HTML OUTPUT OPTIONS
+HTML_HEADER            = ""
+HTML_FOOTER            = ""
+HTML_STYLESHEET        = ""
+HTML_EXTRA_FILES       = ""
+HTML_COLORSTYLE_HUE    = 220
+HTML_COLORSTYLE_SAT    = 100
+HTML_INDEX_NUM_ENTRIES = 100
+
+# LATEX OUTPUT OPTIONS
+LATEX_PAPER_TYPE       = a4
+LATEX_EXTRA_STYLESHEET = ""
+PDF_HYPERLINKS         = YES
+
+# SEARCH ENGINE
+SEARCHENGINE           = YES
+GENERATE_TREEVIEW      = YES
+TREEVIEW_WIDTH         = 250
+
+# MODULE/CLASS GROUPING
+DISABLE_INDEX          = NO
+ALPHABETICAL_INDEX     = YES
+COLS_IN_ALPHA_INDEX    = 5
+IGNORE_PREFIX          = ""
+
+# CROSS-REFERENCE GENERATION
+OPTIMIZE_OUTPUT_FOR_C  = NO
+OPTIMIZE_OUTPUT_JAVA   = NO
+OPTIMIZE_FOR_FORTRAN   = NO
+OPTIMIZE_OUTPUT_VHDL   = NO
+
+# SYMBOL NAMESPACES
+NAMESPACES_IN_MEMBER_IMPORTS = YES
+ALIASES                  = 
+
+# WARNINGS AND QUIET MODE
+QUIET                    = NO
+WARNINGS                 = YES
+WARN_IF_UNDOCUMENTED     = NO
+WARN_NO_PARAMDOC         = NO
+WARN_FORMAT              = "$file:$line: $text"
+WARN_LOGFILE             = ""
+
+# ALIASES (custom inline commands)
+ALIASES                  = "date=@date@" "version=@verbatim@0.1.0@endverbatim@"
+
+# GENERATE LEGEND
+GENERATE_LEGEND          = YES
