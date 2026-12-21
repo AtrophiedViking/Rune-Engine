@@ -12,6 +12,7 @@
 
 #include "Layer.h"
 #include "Event.h"
+#include "GUI/Gui.h"
 
 namespace Rune
 {
@@ -95,12 +96,16 @@ namespace Rune
 		}
 
 
+	public: // GUI Access
+		Gui& GuiGet() { return *m_Gui; }
+		
 	private: //Member Variables
 		WindowConfig m_Config;
 		GLFWwindow* m_Handle = nullptr;
 		VkSurfaceKHR m_Surface = VK_NULL_HANDLE;
 		std::unique_ptr<Swapchain> m_Swapchain = nullptr;
 		std::vector<std::unique_ptr<Layer>> m_LayerStack;
+		std::unique_ptr<Gui> m_Gui = nullptr;
 
 		friend class Layer;
 	};

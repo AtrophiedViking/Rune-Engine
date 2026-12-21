@@ -25,12 +25,12 @@ public:
     // Initialize ImGui context and Vulkan backend
     void Init(const GuiConfig& config = {});
     
-    // Call once per frame before layer OnRender()
+    // Call once per frame before layer OnUpdate()
     void BeginFrame(GLFWwindow* window);
     
-    // Render all accumulated ImGui draw data to Vulkan
-    void Render(Swapchain& swapchain, VkCommandBuffer cmdBuffer, 
-                uint32_t imageIndex, VkPipelineLayout pipelineLayout);
+    // Call once per frame after all layers have rendered ImGui widgets
+    // Note: Currently stub - full Vulkan integration requires PipelineManager access
+    void EndFrame();
     
     // Shutdown and cleanup
     void Shutdown();

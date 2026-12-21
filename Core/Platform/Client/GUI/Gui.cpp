@@ -84,12 +84,17 @@ void Gui::BeginFrame(GLFWwindow* window)
     // Update platform inputs
     ImGui_ImplGlfw_NewFrame(window);
     
-    // Setup frame data
+    // Begin new frame (widgets will be added by layers in OnImGuiRender)
     ImGui::NewFrame();
+}
+
+// Note: EndFrame is called from Window after all layers have rendered their widgets
+void Gui::EndFrame()
+{
+    // Build draw data from all ImGui widgets
     ImGui::Render();
     
-    // Note: We call Render() here but don't submit to Vulkan yet - 
-    // the actual rendering happens in Render() with command buffer
+    TODO("Integrate with Vulkan command buffer submission in Window::Update");
 }
 
 void Gui::Render(Swapchain& swapchain, VkCommandBuffer cmdBuffer, 

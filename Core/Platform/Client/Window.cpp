@@ -11,8 +11,9 @@
 namespace Rune
 {
 	Window::Window(const WindowConfig& config)
-		: m_Config(config)
+		: m_Config(config), m_Gui(std::make_unique<Gui>())
 	{
+		m_Gui->Init({ .EnableDocking = true });
 	}
 	Window::~Window()
 	{
@@ -151,6 +152,9 @@ namespace Rune
 		// Present the swapchain
 		if (m_Swapchain)
 			m_Swapchain->Present();
+		
+		// Render ImGui after presenting (ImGui uses its own Vulkan submission)
+		m_Gui->EndFrame();
 	}
 	void Window::Destroy()
 	{
@@ -199,8 +203,16 @@ namespace Rune
 
 	void Window::OnUpdate(float timestep)
 	{
+		// Begin ImGui frame (process inputs, prepare for widgets)
+		m_Gui->BeginFrame(m_Handle);
+		
+		// Update all layers
 		for (const auto& layer : m_LayerStack)
 			layer->OnUpdate(timestep);
+		
+		// Render layer ImGui components
+		for (auto& layer : m_LayerStack)
+			layer->OnImGuiRender();
 	}
 	void Window::OnRender()
 	{
