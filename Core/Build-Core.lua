@@ -7,7 +7,10 @@ project "Core"
 
    files { "Source/**.h", "Source/**.cpp", "Platform/Client/**.h", "Platform/Client/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp", "../Vendor/glfw/include/**.h", "../Vendor/glfw/src/context.c",
         "../Vendor/glfw/src/init.c", "../Vendor/glfw/src/input.c", "../Vendor/glfw/src/monitor.c", "../Vendor/glfw/src/null_init.c", "../Vendor/glfw/src/null_monitor.c", "../Vendor/glfw/src/null_window.c", "../Vendor/glfw/src/null_joystick.c", 
-        "../Vendor/glfw/src/platform.c", "../Vendor/glfw/src/vulkan.c", "../Vendor/glfw/src/window.c"}
+        "../Vendor/glfw/src/platform.c", "../Vendor/glfw/src/vulkan.c", "../Vendor/glfw/src/window.c",
+        "../Vendor/imgui/imgui.cpp", "../Vendor/imgui/imgui_demo.cpp", "../Vendor/imgui/imgui_draw.cpp",
+        "../Vendor/imgui/imgui_tables.cpp", "../Vendor/imgui/imgui_widgets.cpp",
+        "../Vendor/imgui/backends/imgui_impl_glfw.cpp", "../Vendor/imgui/backends/imgui_impl_vulkan.cpp"}
 
    includedirs
    {
@@ -31,7 +34,8 @@ project "Core"
 
    defines
    {
-     "FASTGLTF_HEADER_ONLY"
+     "FASTGLTF_HEADER_ONLY",
+     "IMGUI_ENABLE_DOCKING"
    }
 
    targetdir ("../Binaries/" .. OutputDir .. "/%{prj.name}")

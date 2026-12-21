@@ -101,6 +101,20 @@ make -C build/gmake2 CONFIG=Debug
 
 ---
 
+## GUI Integration Status
+
+**ImGui with Docking** - Implementation in progress
+
+- ✅ Build config updated (`Core/Build-Core.lua`)
+- ✅ `Gui.h` / `Gui.cpp` stub with Vulkan backend hooks
+- ❌ Window integration (call `Gui::BeginFrame()` and `Gui::Render()`)
+- ❌ Per-layer GUI panels
+- ❌ Custom font assets folder
+
+**Next steps:** Integrate into `Window::OnRender()` loop.
+
+---
+
 ## Quick Commands Reference
 
 ### Format Code
