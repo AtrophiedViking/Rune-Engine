@@ -63,6 +63,9 @@ namespace Rune
 
 
 
+	private: // Initialization Helpers
+		void InitImGuiVulkanBackend();
+		
 	public: //Layer Management
 		template<typename TLayer>
 			requires(std::is_base_of_v<Layer, TLayer>)

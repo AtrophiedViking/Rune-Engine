@@ -7,6 +7,11 @@
 #include "WindowEvents.h"
 #include "InputEvents.h"
 
+// ImGui backends
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_vulkan.h"
+
 #include <ranges>
 namespace Rune
 {
@@ -115,13 +120,13 @@ namespace Rune
 				});
 		}
 		
-		// Initialize ImGui GLFW backend after window created
-		m_Gui->BackendInit(m_Handle);
-		
 		RUNE_DEBUG("Created New Window: \"{}\" ({}x{})", m_Config.Title, m_Config.Width, m_Config.Height);
 
 		SurfaceCreate(m_Handle);
 		m_Swapchain = std::make_unique<Swapchain>(this);
+		
+		// Initialize ImGui Vulkan backend after swapchain created
+		InitImGuiVulkanBackend();
 	}
 
 	void Window::Update()
@@ -246,10 +251,63 @@ namespace Rune
 		return { static_cast<float>(x), static_cast<float>(y) };
 	}
 	
-	Window& Window::Get()
-	{
-		auto ptr = Application::Get().WindowGet();
-		RUNE_ASSERT(ptr, "Window::Get() called but Application has no window");
-		return *ptr;
-	}
+    Window& Window::Get()
+    {
+        auto ptr = Application::Get().WindowGet();
+        RUNE_ASSERT(ptr, "Window::Get() called but Application has no window");
+        return *ptr;
+    }
+
+    void Window::InitImGuiVulkanBackend()
+    {
+        if (!m_Handle || !m_Swapchain)
+            return;
+
+        // Initialize GLFW backend first
+        m_Gui->BackendInit(m_Handle);
+
+        // Get renderer and pipeline manager for Vulkan handles
+        auto& renderer = Rune::Application::Get().RendererGet();
+        auto* pipelineManager = renderer.PipelineManagerGet();
+        
+        if (!pipelineManager) {
+            RUNE_ERROR("ImGui: PipelineManager not available");
+            return;
+        }
+
+        // Create debug pipeline for ImGui to use
+        pipelineManager->CreatePipeline(PipelineType::Debug, *m_Swapchain->ResourcesGet());
+        
+        auto* pipeline = pipelineManager->GetPipeline(PipelineType::Debug);
+        if (!pipeline || !pipeline->IsValid()) {
+            RUNE_ERROR("ImGui: Failed to create debug pipeline");
+            return;
+        }
+
+        // Recreate framebuffers with the render pass from the pipeline
+        m_Swapchain->RecreateFramebuffersAfterPipeline(pipeline->GetRenderPass());
+
+        // Get queue family index
+        uint32_t queueFamilyIndex = renderer.QueueFamilyIndexGet();
+
+        // Setup ImGui Vulkan backend initialization info
+        ImGui_ImplVulkan_InitInfo initInfo{};
+        initInfo.ApiVersion = VK_API_VERSION_1_3;
+        initInfo.Instance = renderer.InstanceGet();
+        initInfo.PhysicalDevice = renderer.PhysicalDeviceGet();
+        initInfo.Device = renderer.LogicalDeviceGet();
+        initInfo.QueueFamily = queueFamilyIndex;
+        initInfo.Queue = renderer.GraphicsQueueGet();
+        initInfo.MinImageCount = 2;
+        initInfo.ImageCount = 3;
+        initInfo.DescriptorPoolSize = 100;  // Required: internal descriptor pool size
+        
+        // Note: RenderPass and subpass info would go in PipelineInfoMain for newer ImGui
+        // For now, let the backend create a default pipeline
+
+        // Initialize ImGui Vulkan renderer
+        m_Gui->RendererBackendInit(initInfo);
+
+        RUNE_DEBUG("ImGui Vulkan backend initialized successfully");
+    }
 }

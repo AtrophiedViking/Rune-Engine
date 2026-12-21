@@ -17,6 +17,7 @@ namespace Rune
 		VkDevice LogicalDeviceGet() const { return m_LogicalDevice; }
 		VmaAllocator AllocatorGet() const { return m_allocator; }
 		VkQueue GraphicsQueueGet() const { return m_GraphicsQueue; }
+	uint32_t QueueFamilyIndexGet() const { return m_QueueFamilyIndex; }
 
 	private:
 		void InstanceCreate(const char* name);
