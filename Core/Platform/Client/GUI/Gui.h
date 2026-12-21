@@ -28,7 +28,7 @@ public:
     void BackendInit(GLFWwindow* window);
     
     // Initialize Vulkan renderer backend (requires pipeline manager access)
-    void RendererBackendInit(const ImGuiVulkanInitInfo& info);
+    void RendererBackendInit(ImGui_ImplVulkan_InitInfo& info);
     
     // Call once per frame before layer OnUpdate()
     void BeginFrame(GLFWwindow* window);

@@ -91,10 +91,10 @@ void Gui::BackendInit(GLFWwindow* window)
     RUNE_DEBUG("ImGui GLFW backend initialized");
 }
 
-void Gui::RendererBackendInit(const ImGuiVulkanInitInfo& info)
+void Gui::RendererBackendInit(ImGui_ImplVulkan_InitInfo& info)
 {
     m_DescriptorPool = info.DescriptorPool;
-    m_PipelineLayout = info.PipelineLayout;
+    // Note: PipelineLayout stored in PipelineInfoMain.PipelineCreateFlags or created during init
     
     if (ImGui_ImplVulkan_Init(&info)) {
         RUNE_DEBUG("ImGui Vulkan backend initialized");
