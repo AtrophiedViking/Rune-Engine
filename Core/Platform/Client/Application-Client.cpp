@@ -28,7 +28,8 @@ namespace Rune
 		if (s_GLFWRefCount++ == 0)
 		{
 			glfwSetErrorCallback(GLFWErrorCallback);
-			RUNE_ASSERT(glfwInit(),"Failed to initialize GLFW\n");
+			if (!glfwInit() || !glfwVulkanSupported())
+				throw std::runtime_error("GLFW could not initialize Vulkan");
 			
 			RUNE_DEBUG("GLFW initialized!");
 		}
@@ -40,7 +41,7 @@ namespace Rune
 		
 		m_Renderer = std::make_unique<Renderer>();
 
-		m_AssetManager = std::make_unique<AssetManager>();
+		m_AssetRegistry = std::make_unique<AssetRegistry>();
 
 		// Log some basic info about the app and system
 		VkPhysicalDeviceProperties2 deviceProperties{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
@@ -63,6 +64,10 @@ namespace Rune
 				wptr->Destroy();
 		}
 		m_Windows.clear();
+
+		// Mesh buffers belong to the asset manager and must be freed before the renderer allocator
+		if (m_AssetRegistry)
+			m_AssetRegistry.reset();
 
 		if (m_Renderer)
 			m_Renderer.reset();
@@ -131,35 +136,29 @@ namespace Rune
 				break;
 			}
 
-			RUNE_DEBUG("Processing {} window(s) in main loop", m_Windows.size());
-
 			float currentTime = TimeGet();
 			float timestep = glm::clamp(currentTime - lastTime, 0.001f, 0.1f);
 			lastTime = currentTime;
 
-			// Per-window update + render: run each window's layer stack and then update the window
-			for (auto& win : m_Windows)
+			// Finish async GPU uploads on the main thread before rendering.
+			if (m_AssetRegistry)
+				m_AssetRegistry->Pump();
+
+			// A layer may open another window and reallocate m_Windows mid-frame.
+			const size_t count = m_Windows.size();
+			bool allMinimized = true;
+			for (size_t i = 0; i < count; ++i)
 			{
-				if (!win || !win->IsValid())
-				{
+				Window& win = *m_Windows[i];
+				if (!win.IsValid())
 					continue;
-				}
-
-				auto title = win->TitleGet();
-
-				// Layers attached to this window
-				RUNE_DEBUG("Processing {} - OnUpdate", title);
-				win->OnUpdate(timestep);
-
-				RUNE_DEBUG("Processing {} - OnRender", title);
-				win->OnRender();
-
-				// Platform-specific per-window update (swap/poll/etc.)
-				RUNE_DEBUG("Processing {} - Update", title);
-				win->Update();
-
-				RUNE_DEBUG("Finished {}", title);
+				win.OnUpdate(timestep);
+				win.OnRender();
+				win.Update();
+				allMinimized &= glfwGetWindowAttrib(win.GetHandle(), GLFW_ICONIFIED) != 0;
 			}
+			if (allMinimized)
+				glfwWaitEventsTimeout(0.05);
 		}
 		vkDeviceWaitIdle(m_Renderer->LogicalDeviceGet());
 	}

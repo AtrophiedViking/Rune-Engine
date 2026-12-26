@@ -1,6 +1,9 @@
 #pragma once
 #include <memory>
 #include "Event.h"
+#ifndef HEADLESS
+#include <vulkan/vulkan.h>
+#endif
 
 namespace Rune
 {
@@ -18,6 +21,9 @@ namespace Rune
 		virtual void OnUpdate(float ts) {}
 		virtual void OnRender() {}
 		virtual void OnImGuiRender() {}  // ImGui rendering hook for per-layer GUI
+#ifndef HEADLESS
+		virtual void OnRenderCommandBuffer(VkCommandBuffer commandBuffer) {}
+#endif
 
 		template<std::derived_from<Layer> T, typename... Args>
 		void TransitionTo(Args&&... args)

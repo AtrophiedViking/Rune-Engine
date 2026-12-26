@@ -5,7 +5,7 @@ project "Client"
    targetdir "Binaries/%{cfg.buildcfg}"
    staticruntime "off"
 
-   files { "Source/**.h", "Source/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp"}
+   files { "Source/**.h", "Source/**.cpp" }
 
    includedirs
    {
@@ -20,10 +20,8 @@ project "Client"
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/imgui/backends",
+      "../Vendor/ImGuizmo",
       "../Vendor/VMA/include",
-      "../Vendor/fastgltf/include",
-      "../Vendor/simdjson/include"
-
    }
    
    libdirs
@@ -55,9 +53,32 @@ project "Client"
 	  {
 	    '{COPY} "../%{NetworkingBinDir}/GameNetworkingSockets.dll" "%{cfg.targetdir}"',
 	    '{COPY} "../%{NetworkingBinDir}/libcrypto-3-x64.dll" "%{cfg.targetdir}"',
+		'{MKDIR} "%{cfg.targetdir}\\Shaders"',
 		'{COPY} "..\\Shaders\\DebugVertex.spv" "%{cfg.targetdir}\\Shaders"',
 		'{COPY} "..\\Shaders\\DebugFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\ColliderVertex.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\ColliderFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshVertex.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshUnlitFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshLambertFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshBlinnPhongFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshPBRFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshFullBSDFFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\ShadowFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\SkyVertex.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\SkyFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\SsaoFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\GiFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\GiCompositeFragment.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshUnlitFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshLambertFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshBlinnPhongFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshPBRFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
+		'{COPY} "..\\Shaders\\MeshFullBSDFFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
 	  }
+
+   filter { "system:windows", "configurations:Release or Dist" }
+       kind "WindowedApp"
 
    filter { "system:windows", "configurations:Debug" }
        postbuildcommands

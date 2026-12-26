@@ -14,16 +14,11 @@ public:
 	virtual void OnEvent(Rune::Event& event) override;
 	virtual void OnUpdate(float ts) override;
 	virtual void OnRender() override;
+	void OnImGuiRender() override;
 
 private:
 	bool OnMouseMoved(Rune::MouseMovedEvent& event);
-	bool OnMouseButtonPressed(Rune::MouseButtonPressedEvent& event);
-	bool OnKeyPressed(Rune::KeyPressedEvent& event);
-	bool OnWindowClosed(Rune::WindowClosedEvent& event);
-	bool IsPlayHovered() const;
-	bool IsQuitHovered() const;
 
-private:
-	bool m_PlayButtonHovered = false;
-	bool m_QuitButtonHovered = false;
+	bool OnKeyPressed(Rune::KeyPressedEvent& event);
+
 };

@@ -12,13 +12,12 @@ namespace Rune
 		PhysicalDevicePick();
 		LogicalDeviceCreate();
 		AllocatorCreate();
-	m_PipelineManager = std::make_unique<PipelineManager>(*this);
-	RUNE_DEBUG("PipelineManager initialized!");
+		m_PipelineManager = std::make_unique<PipelineManager>(*this);
 		RUNE_DEBUG("Renderer Initialized!");
 	}
 	Renderer::~Renderer()
 	{
-	m_PipelineManager = nullptr;
+		m_PipelineManager.reset();
 		AllocatorDestroy();
 		LogicalDeviceDestroy();
 		InstanceDestroy();
@@ -81,13 +80,15 @@ namespace Rune
 		m_QueueFamilyIndex = UINT32_MAX;
 		for (uint32_t i = 0; i < queueFamilies.size(); i++)
 		{
-			if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+			if ((queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+				glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, i))
+			{
 				m_QueueFamilyIndex = i;
 				break;
 			}
 		}
-		bool hasDevice = glfwGetPhysicalDevicePresentationSupport(m_Instance, m_PhysicalDevice, m_QueueFamilyIndex);
-		RUNE_ASSERT(hasDevice, "Failed to find a queue family that supports presentation!");
+		if (m_QueueFamilyIndex == UINT32_MAX)
+			throw std::runtime_error("No graphics queue with presentation support");
 
 		const float qfpriorities{ 1.0f };
 		VkDeviceQueueCreateInfo queueCreateInfo{
@@ -160,48 +161,6 @@ namespace Rune
 		m_CommandPool = VK_NULL_HANDLE;
 	}
 	
-	VkCommandBuffer Renderer::BeginCommandBuffer()
-	{
-		VkCommandBufferAllocateInfo allocInfo{};
-		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		allocInfo.commandPool = m_CommandPool;
-		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		allocInfo.commandBufferCount = 1;
-		
-		VkResult result = vkAllocateCommandBuffers(m_LogicalDevice, &allocInfo, &m_CommandBuffer);
-		RUNE_ASSERT(result == VK_SUCCESS, "Failed to allocate command buffer!");
-		
-		VkCommandBufferBeginInfo beginInfo{};
-		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-		beginInfo.flags = 0; // One-time use
-		
-		result = vkBeginCommandBuffer(m_CommandBuffer, &beginInfo);
-		RUNE_ASSERT(result == VK_SUCCESS, "Failed to begin command buffer!");
-		
-		return m_CommandBuffer;
-	}
-	
-	VkResult Renderer::SubmitCommandBuffer(VkSemaphore imageAvailableSemaphore, VkSemaphore renderFinishedSemaphore)
-	{
-		vkEndCommandBuffer(m_CommandBuffer); // MUST end before submit!
-		
-		VkPipelineStageFlags waitStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR;
-		
-		VkSubmitInfo submitInfo{};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.waitSemaphoreCount = 1;
-		submitInfo.pWaitSemaphores = &imageAvailableSemaphore;
-		submitInfo.pWaitDstStageMask = &waitStageMask;
-		submitInfo.signalSemaphoreCount = 1;
-		submitInfo.pSignalSemaphores = &renderFinishedSemaphore;
-		submitInfo.commandBufferCount = 1;
-		submitInfo.pCommandBuffers = &m_CommandBuffer;
-		
-		VkResult result = vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-		
-		return result;
-	}
-	
 	void Renderer::LogicalDeviceDestroy()
 	{
 		DestroyCommandPool();
@@ -223,7 +182,7 @@ namespace Rune
 			.pVulkanFunctions = &vkFunctions,
 			.instance = m_Instance
 		};
-		RUNE_ASSERT(vmaCreateAllocator(&allocatorCreateInfo, &m_allocator) == VK_SUCCESS, "Failed to create VMA allocator!");
+		CheckVulkan(vmaCreateAllocator(&allocatorCreateInfo, &m_allocator), "vmaCreateAllocator");
 	}
 	void Renderer::AllocatorDestroy()
 	{

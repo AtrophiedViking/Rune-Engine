@@ -2,11 +2,10 @@
 #include "Log/log.h"
 #include "imgui.h"
 #include "ClientLayer.h"
-#include "Assets/AssetManager.h"
+
 LauncherLayer::LauncherLayer()
 {
 	RUNE_DEBUG("Created New Launcher-Layer!");
-	
 }
 
 LauncherLayer::~LauncherLayer()
@@ -20,21 +19,38 @@ void LauncherLayer::OnEvent(Rune::Event& event)
 	dispatcher.Dispatch<Rune::MouseMovedEvent>([this](Rune::MouseMovedEvent& e) { return OnMouseMoved(e); });
 	dispatcher.Dispatch<Rune::MouseButtonPressedEvent>([this](Rune::MouseButtonPressedEvent& e) { return OnMouseButtonPressed(e); });
 	dispatcher.Dispatch<Rune::KeyPressedEvent>([this](Rune::KeyPressedEvent& e) {return OnKeyPressed(e); });
-	dispatcher.Dispatch<Rune::WindowClosedEvent>([this](Rune::WindowClosedEvent& e) { return OnWindowClosed(e); });
+
 }
 
 void LauncherLayer::OnUpdate(float ts)
 {
 }
 
-void LauncherLayer::OnImGuiRender()
+void LauncherLayer::OpenClient()
 {
-    // Show ImGui demo window to verify rendering works
-    ImGui::ShowDemoWindow();
-    
-    // TODO: Add custom launcher UI widgets here
+	Rune::WindowConfig config;
+	config.Title = "Client";
+	config.Width = 960;
+	config.Height = 600;
+	config.Gui.LayoutFile = "imgui.ini";
+
+	auto window = Rune::Application::Get().WindowCreate(config);
+	window->PushLayer<ClientLayer>();
 }
 
+void LauncherLayer::OnImGuiRender()
+{
+	const auto* viewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos({ viewport->WorkPos.x + 20, viewport->WorkPos.y + 20 }, ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize({ 260, 100 }, ImGuiCond_FirstUseEver);
+	if (ImGui::Begin("Launcher"))
+	{
+		ImGui::TextUnformatted("Rune Engine");
+		if (ImGui::Button("Open Client"))
+			OpenClient();
+	}
+	ImGui::End();
+}
 
 bool LauncherLayer::OnMouseMoved(Rune::MouseMovedEvent& event)
 {
@@ -48,46 +64,9 @@ bool LauncherLayer::OnMouseButtonPressed(Rune::MouseButtonPressedEvent& event)
 
 bool LauncherLayer::OnKeyPressed(Rune::KeyPressedEvent& event)
 {
-	if (event.GetKeyCode() == GLFW_KEY_ESCAPE)
-	{
-		auto window = Rune::Application::Get().WindowCreate({ "Client", 400, 600, false, false });
-
-		window->PushLayer<ClientLayer>();
-
-		if (auto owner = GetOwner())
-		{
-			// Request deferred close for only this window
-			Rune::Application::Get().WindowRequestClose(owner);
-			return true; // handled
-		}
-		//TransitionTo<MenuLayer>();
-		return true; // handled
-	}
-	return false;
+	if (event.GetKeyCode() != GLFW_KEY_ESCAPE || event.IsRepeat())
+		return false;
+	OpenClient();
+	Rune::Application::Get().WindowRequestClose(GetOwner());
+	return true;
 }
-
-bool LauncherLayer::OnWindowClosed(Rune::WindowClosedEvent& event)
-	{
-		if (event.WindowGet())
-		{
-			auto primary = Rune::Application::Get().WindowGet();
-
-			if (primary && event.WindowGet() == primary.get())
-			{
-				Rune::Application::Get().WindowRequestClose(event.WindowGet());
-				// Only stop if no other windows exist
-				if (Rune::Application::Get().WindowCount() <= 1)
-					Rune::Application::Get().Stop();
-			}
-			else
-			{
-			Rune::Application::Get().WindowRequestClose(event.WindowGet());
-		}
-	}
-	else
-	{
-		Rune::Application::Get().Stop();
-	}
-	return false;
-}
-

@@ -12,7 +12,7 @@
 #include "Window.h"
 #include "Event.h"
 #include "GUI/Gui.h"
-#include "Assets/AssetManager.h"
+#include "Assets/AssetRegistry.h"
 
 namespace Rune {
 
@@ -40,7 +40,7 @@ namespace Rune {
 		Logger& LoggerGet() { return *m_Logger; }
 		ApplicationConfig* ConfigGet() { return &m_Config; }
 		Renderer& RendererGet() const { return *Get().m_Renderer; }
-		AssetManager& AssetManagerGet() const { return *Get().m_AssetManager; };
+		AssetRegistry& AssetRegistryGet() const { return *Get().m_AssetRegistry; };
 		std::shared_ptr<Window> WindowGet() const { return m_Windows.empty() ? nullptr : m_Windows.front(); }
 		size_t WindowCount() const { return m_Windows.size(); }
 
@@ -51,7 +51,7 @@ namespace Rune {
 		std::unique_ptr<Rune::Logger> m_Logger;
 		ApplicationConfig m_Config;
 		std::unique_ptr<Renderer> m_Renderer;
-		std::unique_ptr<AssetManager> m_AssetManager;
+		std::unique_ptr<AssetRegistry> m_AssetRegistry;
 
 		std::vector<std::shared_ptr<Window>> m_Windows;
 		std::vector<Window*> m_WindowCloseQueue;

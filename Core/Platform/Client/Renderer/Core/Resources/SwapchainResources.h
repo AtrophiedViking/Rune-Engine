@@ -11,6 +11,8 @@ namespace Rune
 	class SwapchainResources
 	{
 	public:
+		static constexpr VkFormat ColorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+
 		SwapchainResources(Swapchain& swapchain);
 		~SwapchainResources();
 
@@ -31,6 +33,8 @@ namespace Rune
 		void Recreate(VkSwapchainKHR swapchain);
 
 	public:
+		VkFormat ColorFormatGet() const { return ColorFormat; }
+		VkFormat DepthFormatGet() const { return m_DepthFormat; }
 		VkExtent2D ExtentGet() const { return m_Extent; }
 		const std::vector<VkFramebuffer>& FramebuffersGet() const { return m_Framebuffers; }
 		std::vector<VkImageView>& ImageViewsGet() { return m_ImageViews; }
@@ -39,7 +43,7 @@ namespace Rune
 	private:
 		friend class Swapchain;
 		friend class Pipeline; // Allow Pipeline to access private members
-		
+
 		void CreateFramebuffers(const std::vector<VkImageView>& imageViews, VkRenderPass renderPass, VkExtent2D extent);
 
 		std::vector<VkImage> m_Images;

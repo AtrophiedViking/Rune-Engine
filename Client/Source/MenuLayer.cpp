@@ -1,7 +1,6 @@
 #include "../Platform/Client/Application-Client.h"
 #include "../Platform/Client/Window.h"
 #include "MenuLayer.h"
-#include "ClientLayer.h"
 #include "log/log.h"
 
 MenuLayer::MenuLayer()
@@ -16,22 +15,15 @@ MenuLayer::~MenuLayer()
 
 void MenuLayer::OnEvent(Rune::Event& event)
 {
-	RUNE_TRACE("{}", event.ToString());
-
 	Rune::EventDispatcher dispatcher(event);
-	dispatcher.Dispatch<Rune::MouseButtonPressedEvent>([this](Rune::MouseButtonPressedEvent& e) { return OnMouseButtonPressed(e); });
+
 	dispatcher.Dispatch<Rune::MouseMovedEvent>([this](Rune::MouseMovedEvent& e) { return OnMouseMoved(e); });
 	dispatcher.Dispatch<Rune::KeyPressedEvent>([this](Rune::KeyPressedEvent& e) {return OnKeyPressed(e); });
-	dispatcher.Dispatch<Rune::WindowClosedEvent>([this](Rune::WindowClosedEvent& e) { return OnWindowClosed(e); });
+
 }
 
 void MenuLayer::OnUpdate(float ts)
 {
-	auto primary = Rune::Application::Get().WindowGet();
-	if (primary && primary->IsValid())
-	{
-		
-	}
 }
 
 void MenuLayer::OnRender()
@@ -39,31 +31,24 @@ void MenuLayer::OnRender()
 
 }
 
-bool MenuLayer::IsPlayHovered() const
+void MenuLayer::OnImGuiRender()
 {
-	return false;
-}
-
-bool MenuLayer::IsQuitHovered() const
-{
-	return false;
+	ImGui::SetNextWindowSize({ 220, 120 }, ImGuiCond_FirstUseEver);
+	if (ImGui::Begin("Menu"))
+	{
+		if (ImGui::Button("Resume"))
+		{
+			if (auto owner = GetOwner())
+				Rune::Application::Get().WindowRequestClose(owner);
+		}
+		if (ImGui::Button("Exit"))
+			Rune::Application::Get().Stop();
+	}
+	ImGui::End();
 }
 
 bool MenuLayer::OnMouseMoved(Rune::MouseMovedEvent& event)
 {
-	return false;
-}
-
-bool MenuLayer::OnMouseButtonPressed(Rune::MouseButtonPressedEvent& event)
-{
-	if (IsPlayHovered())
-	{
-		TransitionTo<ClientLayer>();
-	}
-	else if (IsQuitHovered())
-	{
-		Rune::Application::Get().Stop();
-	}
 	return false;
 }
 
@@ -78,32 +63,6 @@ bool MenuLayer::OnKeyPressed(Rune::KeyPressedEvent& event)
 			return true; // handled
 		}
 		return true; // handled
-	}
-	return false;
-}
-
-bool MenuLayer::OnWindowClosed(Rune::WindowClosedEvent& event)
-{
-	// If event gives the closed Window pointer, handle it here.
-	if (event.WindowGet())
-	{
-		auto primary = Rune::Application::Get().WindowGet();
-		// if primary window closed -> add to queue and stop app
-		if (primary && event.WindowGet() == primary.get())
-		{
-			Rune::Application::Get().WindowRequestClose(event.WindowGet());
-			Rune::Application::Get().Stop();
-		}
-		else
-		{
-			// secondary window: request deferred destruction (safe outside callbacks)
-			Rune::Application::Get().WindowRequestClose(event.WindowGet());
-		}
-	}
-	else
-	{
-		// Backwards compatible: no window pointer provided -> stop app
-		Rune::Application::Get().Stop();
 	}
 	return false;
 }

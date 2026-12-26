@@ -17,7 +17,7 @@ premake5 vs2022 --file=Build-Basic-Application.lua
 msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
 
 # Run the launcher
-.\Binaries\windows-x64\Debug\Client.exe
+.\Binaries\windows-x86_64\Debug\Client\Client.exe
 ```
 
 ### Linux (GNU Make)
@@ -85,7 +85,7 @@ make -C build/gmake2 CONFIG=Debug
 |----------|---------|--------|
 | [ARCHITECTURE.md](docs/design/ARCHITECTURE.md) | System overview, subsystem relationships | TODO |
 | [NETWORKING.md](docs/design/NETWORKING.md) | P2P architecture, GameNetworkingSockets usage | TODO |
-| [ECS.md](docs/design/ECS.md) | Entity-Component design, VECS module | TODO |
+| [ECS.md](docs/design/ECS.md) | Entity-Component design | Current |
 | [ASSET_PIPELINE.md](docs/design/ASSET_PIPELINE.md) | Asset loading, hot-reload strategy | TODO |
 
 ---
@@ -101,24 +101,15 @@ make -C build/gmake2 CONFIG=Debug
 
 ---
 
-## GUI Integration Status
+## Vulkan and docking
 
-**ImGui with Docking** - Partially implemented
+The launcher draws the blue debug triangle behind the UI. Use **Open Client** to open the editor workspace; **Escape** in the launcher does the same and closes the launcher. Each Rune window has its own dockspace; closing one leaves the others running.
 
-| Component | Status | Notes |
-|-----------|--------|-------|
-| Build config | ✅ | `IMGUI_ENABLE_DOCKING` defined, sources included |
-| Gui class | ✅ | Init(), BeginFrame(), EndFrame() ready |
-| Window integration | ✅ | ImGui calls in update loop, docking enabled |
-| Layer hooks | ✅ | `OnImGuiRender()` virtual method available |
-| Vulkan rendering | ⚠️ | Stub - needs PipelineManager integration |
+The Client workspace has a top **File** menu (New Scene, Open Project, Save Project, Save Project As, Exit), **View** menu (panel toggles, gizmo visibility, camera actions and reset layout) and **Renderer** menu (lighting method, Full BSDF pipeline and **Physics Debug** visualization settings). A layout ribbon below the menu bar switches between the default **Scene** workspace and the **Animation** workspace (Scene Graph, Viewport, Inspector and Physics), each with its own dock-space ID and panel visibility defaults plus **Reset Layout**. The Inspector's Physics section edits a selected entity's body properties, multiple entity or bone colliders and constraints. The Physics panel edits world gravity, fixed timestep/substeps, pause/step playback and toggles physics debug visualization. The Viewport renders the ECS scene through the lighting pipeline into an offscreen target; GLB loading extracts meshes, materials, textures, skeletons and animation clips. Scene edits are undoable with Ctrl+Z/Ctrl+Y. Projects save and open with Ctrl+S / Ctrl+O (Ctrl+Shift+S for Save As) as a folder holding `project.rune`, `scene.rune` and `Assets/`. The Client saves its editor layout in `imgui.ini`.
 
-**Next steps:**
-1. Implement `Gui::EndFrame()` Vulkan submission (requires command buffer access)
-2. Add sample ImGui widgets to `LauncherLayer::OnImGuiRender()`
-3. Create font assets folder with `.ttf` files
+Use the Vulkan SDK loader (`vulkan-1` on Windows), not GLAD. The compiled Dear ImGui sources and GLFW/Vulkan backends are based on `v1.92.9b-docking`; the non-docking branch lacks the required APIs.
 
----
+The Viewport has Play and Stop controls. Play switches to the active scene camera, runs Jolt physics, and hides the transform gizmo; Stop restores the pre-play scene snapshot and returns to the editor camera. Skeletal animations advance automatically in edit mode as well; Play resets animation time and Stop restores the captured pose. **Renderer > Physics Debug** draws rigid-body colliders and constraints as wireframes in the viewport (green static, blue kinematic, orange dynamic, purple bone colliders), rebuilt from live ECS collider settings every frame. Its submenu enables the overlay and toggles colliders, bone colliders, constraints and constraint axes. The viewport camera is independent of scene cameras: MMB orbits, Shift+MMB pans, the wheel zooms, Numpad 1/3/7 select Front/Right/Top views, Numpad 5 toggles orthographic projection, and F/Home/Numpad . frames the selected entity. The View menu also exposes Frame Selected, Orthographic View, and Reset Viewport Camera.
 
 ## Quick Commands Reference
 

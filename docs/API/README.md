@@ -60,16 +60,16 @@ AssetId GLBLoad(const std::filesystem::path& file);
 | Namespace | Description | Location |
 |-----------|-------------|----------|
 | `Rune` | Main engine namespace | `Core/Source/*`, `Core/Platform/*/` |
-| `VECS` | Entity Component System | `Core/Platform/Client/ECS/` |
+| `ECS` | Entity Component System | `Core/Platform/Client/ECS/` |
 
 ### Key Classes
 
 | Class | Purpose |
 |-------|---------|
 | `Application` | Entry point, manages windows and event loop |
-| `Window` | OpenGL/Vulkan surface with layer stack |
+| `Window` | Vulkan surface and window layer stack |
 | `Layer` | Base class for UI/game logic layers |
-| `AssetManager` | Loads meshes, textures, materials |
+| `AssetRegistry` | Async path-cached model and texture registry with hot reload |
 | `Renderer` | Vulkan rendering backend (client-only) |
 
 ## Maintaining API Docs

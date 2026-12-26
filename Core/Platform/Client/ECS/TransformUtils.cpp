@@ -1,0 +1,71 @@
+#include "TransformUtils.h"
+#include "Resource/Scene.h"
+#include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
+#include <cmath>
+
+namespace Rune
+{
+	glm::mat4 TransformRotationMatrixGet(const glm::vec3& eulerDegrees)
+	{
+		const glm::vec3 radians = glm::radians(eulerDegrees);
+		glm::mat4 matrix = glm::rotate(glm::mat4(1.0f), radians.z, glm::vec3(0.0f, 0.0f, 1.0f));
+		matrix = glm::rotate(matrix, radians.y, glm::vec3(0.0f, 1.0f, 0.0f));
+		matrix = glm::rotate(matrix, radians.x, glm::vec3(1.0f, 0.0f, 0.0f));
+		return matrix;
+	}
+
+	glm::vec3 TransformRotationDegreesGet(const glm::quat& rotation)
+	{
+		const glm::mat3 matrix = glm::mat3_cast(glm::normalize(rotation));
+		const float r20 = matrix[0][2];
+		const float r21 = matrix[1][2];
+		const float r22 = matrix[2][2];
+		const float r10 = matrix[0][1];
+		const float r00 = matrix[0][0];
+		const float r01 = matrix[1][0];
+		const float r11 = matrix[1][1];
+		const float y = std::asin(glm::clamp(-r20, -1.0f, 1.0f));
+		float x = 0.0f;
+		float z = 0.0f;
+		if (std::abs(r20) < 0.99999f)
+		{
+			x = std::atan2(r21, r22);
+			z = std::atan2(r10, r00);
+		}
+		else
+		{
+			z = std::atan2(-r01, r11);
+		}
+		return glm::degrees(glm::vec3(x, y, z));
+	}
+
+	glm::vec3 TransformRotationDegreesGet(const glm::mat4& rotationMatrix)
+	{
+		return TransformRotationDegreesGet(glm::quat_cast(glm::mat3(rotationMatrix)));
+	}
+
+	glm::mat4 TransformMatrixGet(const TransformComponent& transform)
+	{
+		glm::mat4 matrix = glm::translate(glm::mat4(1.0f), transform.Position)
+			* TransformRotationMatrixGet(transform.Rotation);
+		return glm::scale(matrix, transform.Scale);
+	}
+
+	glm::mat4 EntityWorldTransformGet(const Scene& scene, EntityId entity)
+	{
+		const Registry& registry = scene.RegistryGet();
+		glm::mat4 transform(1.0f);
+		EntityId current = entity;
+		std::size_t guard = 0;
+		while (current != InvalidEntityId && guard++ < 1024)
+		{
+			if (const auto* local = registry.TryGet<TransformComponent>(current))
+				transform = TransformMatrixGet(*local) * transform;
+
+			const auto* hierarchy = registry.TryGet<HierarchyComponent>(current);
+			current = hierarchy ? hierarchy->Parent : InvalidEntityId;
+		}
+		return transform;
+	}
+}

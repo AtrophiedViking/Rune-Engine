@@ -1,4 +1,4 @@
-#include "window.h"
+#include "Window.h"
 #include "log/log.h"
 #include "Application-Client.h"
 #include "Renderer/VulkanRenderer.h"
@@ -18,7 +18,7 @@ namespace Rune
 	Window::Window(const WindowConfig& config)
 		: m_Config(config), m_Gui(std::make_unique<Gui>())
 	{
-		m_Gui->Init({ .EnableDocking = true });
+		m_Gui->Init(m_Config.Gui);
 	}
 	Window::~Window()
 	{
@@ -26,30 +26,35 @@ namespace Rune
 	}
 	void Window::Create()
 	{
+		// ImGui changes global GLFW hints while creating detached viewports.
+		glfwDefaultWindowHints();
 		glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 		glfwWindowHint(GLFW_MAXIMIZED, m_Config.Fullscreen);
-		glfwWindowHint(GLFW_RESIZABLE, m_Config.Resizable && !m_Config.Fullscreen );
+		glfwWindowHint(GLFW_RESIZABLE, m_Config.Resizable && !m_Config.Fullscreen);
 
 		m_Handle = glfwCreateWindow(m_Config.Width, m_Config.Height,
 			m_Config.Title.c_str(), nullptr, nullptr);
 
-		RUNE_ASSERT(m_Handle, "Failed to create GLFW window!");
+		if (!m_Handle)
+			throw std::runtime_error("Failed to create GLFW window!");
 
+		glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+		glfwWindowHint(GLFW_MAXIMIZED, GLFW_FALSE);
 		glfwSetWindowUserPointer(m_Handle, this);
 
 		if (!glfwVulkanSupported())
 		{
-			RUNE_ASSERT(glfwVulkanSupported(), "Vulkan not supported!");
+			throw std::runtime_error("Vulkan not supported!");
 		}
 		else
 		{
-			
 			glfwSetWindowCloseCallback(m_Handle, [](GLFWwindow* handle)
 				{
 					Window& window = *((Window*)glfwGetWindowUserPointer(handle));
 
 					WindowClosedEvent event(&window);
 					window.RaiseEvent(event);
+					Application::Get().WindowRequestClose(&window);
 				});
 
 			glfwSetWindowSizeCallback(m_Handle, [](GLFWwindow* handle, int width, int height)
@@ -119,14 +124,34 @@ namespace Rune
 					window.RaiseEvent(event);
 				});
 		}
-		
+
 		RUNE_DEBUG("Created New Window: \"{}\" ({}x{})", m_Config.Title, m_Config.Width, m_Config.Height);
 
 		SurfaceCreate(m_Handle);
 		m_Swapchain = std::make_unique<Swapchain>(this);
-		
+
 		// Initialize ImGui Vulkan backend after swapchain created
 		InitImGuiVulkanBackend();
+	}
+
+	void Window::OnUpdate(float timestep)
+	{
+		if (!m_Gui)
+			return;
+
+		// Begin ImGui frame (process inputs, prepare for widgets)
+		m_Gui->BeginFrame(m_Handle);
+
+		// Update all layers
+		for (const auto& layer : m_LayerStack)
+			layer->OnUpdate(timestep);
+
+		// A layer may have opened another window, which can change the current context
+		ImGui::SetCurrentContext(m_Gui->ContextGet());
+
+		// Render layer ImGui components
+		for (auto& layer : m_LayerStack)
+			layer->OnImGuiRender();
 	}
 
 	void Window::Update()
@@ -134,62 +159,41 @@ namespace Rune
 		if (!m_Swapchain)
 			return;
 
-		// Create debug pipeline if not exists (for initial triangle rendering)
-		static bool s_PipelineCreated = false;
-		if (!s_PipelineCreated) {
-			auto& renderer = Rune::Application::Get().RendererGet();
-			auto* pipelineManager = renderer.PipelineManagerGet();
-			if (pipelineManager && !pipelineManager->HasPipeline(PipelineType::Debug)) {
-				pipelineManager->CreatePipeline(PipelineType::Debug, *m_Swapchain->ResourcesGet());
-				
-				// After pipeline is created, recreate framebuffers with the actual render pass
-				auto* pipeline = pipelineManager->GetPipeline(PipelineType::Debug);
-				if (pipeline && pipeline->IsValid()) {
-					m_Swapchain->RecreateFramebuffersAfterPipeline(pipeline->GetRenderPass());
-				}
-				
-				s_PipelineCreated = true;
-				RUNE_DEBUG("Debug pipeline created and framebuffers recreated");
-			}
+		if (m_Gui)
+		{
+			ImGui::SetCurrentContext(m_Gui->ContextGet());
+			m_Gui->EndFrame();
 		}
 
-    // Begin ImGui frame for this render pass
-        m_Gui->BeginFrame(m_Handle);
-        
-        // Call layers' OnImGuiRender to build UI widgets
-        for (auto& layer : m_LayerStack) {
-            layer->OnImGuiRender();
-        }
-        
-        // End ImGui frame (calls ImGui::Render())
-        m_Gui->EndFrame();
+		if (m_Swapchain->Prepare())
+			m_Swapchain->Present();
 
-        // Present the swapchain with rendering
-        if (m_Swapchain)
-            m_Swapchain->Present();
-    }
+		if (m_Gui)
+			m_Gui->RenderPlatformWindows();
+	}
+
 	void Window::Destroy()
 	{
 		if (!m_Handle)
 			return;
 
 		// Destroy layers first to ensure no layer calls GLFW during shutdown
-		m_LayerStack.clear();
-
-		// Then destroy the window handle
 		m_Swapchain = nullptr;
+		if (m_Gui)
+			ImGui::SetCurrentContext(m_Gui->ContextGet());
+		m_LayerStack.clear();
+		m_Gui = nullptr;
 		SurfaceDestroy(m_Handle);
 		glfwDestroyWindow(m_Handle);
 		m_Handle = nullptr;
 	}
 
-	void Window::SurfaceCreate(GLFWwindow* m_Handle)
+	void Window::SurfaceCreate(GLFWwindow* handle)
 	{
-		RUNE_ASSERT (glfwCreateWindowSurface(Application::Get().RendererGet().InstanceGet(), m_Handle, nullptr, &m_Surface) == VK_SUCCESS, "Failed to create window surface!");
-		
+		CheckVulkan(glfwCreateWindowSurface(Application::Get().RendererGet().InstanceGet(), handle, nullptr, &m_Surface), "Failed to create window surface!");
+
 		if (m_Surface != VK_NULL_HANDLE)
 			RUNE_DEBUG("Created New SurfaceKHR!");
-	
 	}
 	void Window::SurfaceDestroy(GLFWwindow* window)
 	{
@@ -203,34 +207,49 @@ namespace Rune
 
 	void Window::RaiseEvent(Event& event)
 	{
-		if (m_Config.EventCallback)
-			m_Config.EventCallback(event);
-		for (auto& layer : std::views::reverse(m_LayerStack))
+		ImGuiContext* previousContext = ImGui::GetCurrentContext();
+		bool captured = false;
+
+		if (m_Gui)
 		{
-			layer->OnEvent(event);
-			if (event.Handled)
-				break;
+			ImGui::SetCurrentContext(m_Gui->ContextGet());
+			const ImGuiIO& io = m_Gui->IoGet();
+			const EventType type = event.GetEventType();
+			if (io.WantCaptureKeyboard && (type == EventType::KeyPressed || type == EventType::KeyReleased))
+				captured = true;
+			if (io.WantCaptureMouse && (type == EventType::MouseMoved || type == EventType::MouseScrolled ||
+				type == EventType::MouseButtonPressed || type == EventType::MouseButtonReleased))
+				captured = true;
 		}
+
+		if (!captured)
+		{
+			if (m_Config.EventCallback)
+				m_Config.EventCallback(event);
+			for (auto& layer : std::views::reverse(m_LayerStack))
+			{
+				layer->OnEvent(event);
+				if (event.Handled)
+					break;
+			}
+		}
+
+		if (m_Gui)
+			ImGui::SetCurrentContext(previousContext);
 	}
 
-	void Window::OnUpdate(float timestep)
-	{
-		// Begin ImGui frame (process inputs, prepare for widgets)
-		m_Gui->BeginFrame(m_Handle);
-		
-		// Update all layers
-		for (const auto& layer : m_LayerStack)
-			layer->OnUpdate(timestep);
-		
-		// Render layer ImGui components
-		for (auto& layer : m_LayerStack)
-			layer->OnImGuiRender();
-	}
 	void Window::OnRender()
 	{
 		for (const auto& layer : m_LayerStack)
 			layer->OnRender();
 	}
+
+	void Window::OnRenderScene(VkCommandBuffer commandBuffer)
+	{
+		for (const auto& layer : m_LayerStack)
+			layer->OnRenderCommandBuffer(commandBuffer);
+	}
+
 	bool Window::ShouldClose() const
 	{
 		if (!m_Handle) return true;
@@ -253,64 +272,70 @@ namespace Rune
 		glfwGetCursorPos(m_Handle, &x, &y);
 		return { static_cast<float>(x), static_cast<float>(y) };
 	}
-	
-    Window& Window::Get()
-    {
-        auto ptr = Application::Get().WindowGet();
-        RUNE_ASSERT(ptr, "Window::Get() called but Application has no window");
-        return *ptr;
-    }
 
-    void Window::InitImGuiVulkanBackend()
-    {
-        if (!m_Handle || !m_Swapchain)
-            return;
+	Window& Window::Get()
+	{
+		auto ptr = Application::Get().WindowGet();
+		RUNE_ASSERT(ptr, "Window::Get() called but Application has no window");
+		return *ptr;
+	}
 
-        // Initialize GLFW backend first
-        m_Gui->BackendInit(m_Handle);
+	void Window::InitImGuiVulkanBackend()
+	{
+		if (!m_Handle || !m_Swapchain)
+			return;
 
-        // Get renderer and pipeline manager for Vulkan handles
-        auto& renderer = Rune::Application::Get().RendererGet();
-        auto* pipelineManager = renderer.PipelineManagerGet();
-        
-        if (!pipelineManager) {
-            RUNE_ERROR("ImGui: PipelineManager not available");
-            return;
-        }
+		// Initialize GLFW backend first
+		m_Gui->BackendInit(m_Handle);
 
-        // Create debug pipeline for ImGui to use
-        pipelineManager->CreatePipeline(PipelineType::Debug, *m_Swapchain->ResourcesGet());
-        
-        auto* pipeline = pipelineManager->GetPipeline(PipelineType::Debug);
-        if (!pipeline || !pipeline->IsValid()) {
-            RUNE_ERROR("ImGui: Failed to create debug pipeline");
-            return;
-        }
+		// Get renderer and pipeline manager for Vulkan handles
+		auto& renderer = Application::Get().RendererGet();
+		auto* pipelineManager = renderer.PipelineManagerGet();
 
-        // Recreate framebuffers with the render pass from the pipeline
-        m_Swapchain->RecreateFramebuffersAfterPipeline(pipeline->GetRenderPass());
+		if (!pipelineManager) {
+			RUNE_ERROR("ImGui: PipelineManager not available");
+			return;
+		}
 
-        // Get queue family index
-        uint32_t queueFamilyIndex = renderer.QueueFamilyIndexGet();
+		// Create the shared debug and lighting pipelines if they don't exist yet
+		if (!pipelineManager->HasPipeline(PipelineType::Debug)) {
+			pipelineManager->CreatePipeline(PipelineType::Debug, *m_Swapchain->ResourcesGet());
+		}
+		if (!pipelineManager->LightingPipelineGet()) {
+			pipelineManager->CreateLightingPipeline(*m_Swapchain->ResourcesGet());
+		}
 
-        // Setup ImGui Vulkan backend initialization info
-        ImGui_ImplVulkan_InitInfo initInfo{};
-        initInfo.ApiVersion = VK_API_VERSION_1_3;
-        initInfo.Instance = renderer.InstanceGet();
-        initInfo.PhysicalDevice = renderer.PhysicalDeviceGet();
-        initInfo.Device = renderer.LogicalDeviceGet();
-        initInfo.QueueFamily = queueFamilyIndex;
-        initInfo.Queue = renderer.GraphicsQueueGet();
-        initInfo.MinImageCount = 2;
-        initInfo.ImageCount = 3;
-        initInfo.DescriptorPoolSize = 100;  // Required: internal descriptor pool size
-        
-        // Note: RenderPass and subpass info would go in PipelineInfoMain for newer ImGui
-        // For now, let the backend create a default pipeline
+		auto* pipeline = pipelineManager->GetPipeline(PipelineType::Debug);
+		if (!pipeline || !pipeline->IsValid()) {
+			RUNE_ERROR("ImGui: Failed to create debug pipeline");
+			return;
+		}
 
-        // Initialize ImGui Vulkan renderer
-        m_Gui->RendererBackendInit(initInfo);
+		// Recreate framebuffers with the render pass from the pipeline
+		m_Swapchain->RecreateFramebuffersAfterPipeline(pipeline->GetRenderPass());
 
-        RUNE_DEBUG("ImGui Vulkan backend initialized successfully");
-    }
+		// Setup ImGui Vulkan backend initialization info
+		ImGui_ImplVulkan_InitInfo initInfo{};
+		initInfo.ApiVersion = VK_API_VERSION_1_3;
+		initInfo.Instance = renderer.InstanceGet();
+		initInfo.PhysicalDevice = renderer.PhysicalDeviceGet();
+		initInfo.Device = renderer.LogicalDeviceGet();
+		initInfo.QueueFamily = renderer.QueueFamilyIndexGet();
+		initInfo.Queue = renderer.GraphicsQueueGet();
+		initInfo.MinImageCount = 2;
+		initInfo.ImageCount = 3;
+		initInfo.DescriptorPoolSize = 100;  // Required: internal descriptor pool size
+		initInfo.PipelineInfoMain.RenderPass = pipeline->GetRenderPass();
+		initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+		initInfo.PipelineInfoForViewports.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+		initInfo.CheckVkResultFn = [](VkResult result) {
+			if (result < 0)
+				CheckVulkan(result, "ImGui Vulkan backend");
+		};
+
+		// Initialize ImGui Vulkan renderer
+		m_Gui->RendererBackendInit(initInfo);
+
+		RUNE_DEBUG("ImGui Vulkan backend initialized successfully");
+	}
 }

@@ -25,6 +25,7 @@ namespace Rune
 		bool Fullscreen = false;
 		bool Resizable = true;
 		bool VSync = true;
+		GuiConfig Gui;
 
 		using EventCallbackFn = std::function<void(Event&)>;
 		EventCallbackFn EventCallback;
@@ -47,6 +48,7 @@ namespace Rune
 
 		void OnUpdate(float timestep);
 		void OnRender();
+		void OnRenderScene(VkCommandBuffer commandBuffer);
 		bool ShouldClose() const;
 
 		void RaiseEvent(Event& event);
@@ -65,7 +67,7 @@ namespace Rune
 
 	private: // Initialization Helpers
 		void InitImGuiVulkanBackend();
-		
+
 	public: //Layer Management
 		template<typename TLayer>
 			requires(std::is_base_of_v<Layer, TLayer>)

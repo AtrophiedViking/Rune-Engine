@@ -5,12 +5,13 @@ project "Core"
    targetdir "Binaries/%{cfg.buildcfg}"
    staticruntime "off"
 
-   files { "Source/**.h", "Source/**.cpp", "Platform/Client/**.h", "Platform/Client/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp", "../Vendor/glfw/include/**.h", "../Vendor/glfw/src/context.c",
+   files { "Source/**.h", "Source/**.cpp", "Platform/Client/**.h", "Platform/Client/**.cpp", "../Vendor/fastgltf/src/**.cpp", "../Vendor/simdjson/include/**.h", "../Vendor/simdjson/include/**.cpp", "../Vendor/JoltPhysics/Jolt/**.cpp", "../Vendor/glfw/include/**.h", "../Vendor/glfw/src/context.c",
         "../Vendor/glfw/src/init.c", "../Vendor/glfw/src/input.c", "../Vendor/glfw/src/monitor.c", "../Vendor/glfw/src/null_init.c", "../Vendor/glfw/src/null_monitor.c", "../Vendor/glfw/src/null_window.c", "../Vendor/glfw/src/null_joystick.c", 
         "../Vendor/glfw/src/platform.c", "../Vendor/glfw/src/vulkan.c", "../Vendor/glfw/src/window.c",
         "../Vendor/imgui/imgui.cpp", "../Vendor/imgui/imgui_demo.cpp", "../Vendor/imgui/imgui_draw.cpp",
         "../Vendor/imgui/imgui_tables.cpp", "../Vendor/imgui/imgui_widgets.cpp",
-        "../Vendor/imgui/backends/imgui_impl_glfw.cpp", "../Vendor/imgui/backends/imgui_impl_vulkan.cpp"}
+        "../Vendor/imgui/backends/imgui_impl_glfw.cpp", "../Vendor/imgui/backends/imgui_impl_vulkan.cpp",
+        "../Vendor/ImGuizmo/ImGuizmo.cpp"}
 
    includedirs
    {
@@ -18,15 +19,18 @@ project "Core"
       "Platform/Client",
 	  -- Include
       "../Vendor/GameNetworkingSockets/include",
+      "../Vendor",
       "../Vendor/glm",
       "$(VULKAN_SDK)/Include",
       "../Vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/imgui/backends",
+      "../Vendor/ImGuizmo",
       "../Vendor/VMA/include",
       "../Vendor/fastgltf/include",
-      "../Vendor/simdjson/include"
+      "../Vendor/simdjson/include",
+      "../Vendor/JoltPhysics"
    }
 
    links
