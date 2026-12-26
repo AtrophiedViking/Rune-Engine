@@ -60,3 +60,7 @@ Vendor/Catch2/single_include/catch2/*.h  # Only if auto-downloaded
 
 # === Explicit includes ===
 !Core/Platform/Client/GUI/imgui*.cpp  # Keep ImGui sources if present
+# === Asset Binaries (large sample assets, not tracked) ===
+Client/Assets/Models/*.glb
+Client/Assets/Models/*.gltf
+Client/Assets/Environment/*.hdr
