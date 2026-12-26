@@ -51,8 +51,8 @@ project "Client"
 
       postbuildcommands 
 	  {
-	    '{COPY} "../%{NetworkingBinDir}/GameNetworkingSockets.dll" "%{cfg.targetdir}"',
-	    '{COPY} "../%{NetworkingBinDir}/libcrypto-3-x64.dll" "%{cfg.targetdir}"',
+	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" "%{cfg.targetdir}" > nul',
+	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" "%{cfg.targetdir}" > nul',
 		'{MKDIR} "%{cfg.targetdir}\\Shaders"',
 		'{COPY} "..\\Shaders\\DebugVertex.spv" "%{cfg.targetdir}\\Shaders"',
 		'{COPY} "..\\Shaders\\DebugFragment.spv" "%{cfg.targetdir}\\Shaders"',
@@ -83,13 +83,13 @@ project "Client"
    filter { "system:windows", "configurations:Debug" }
        postbuildcommands
        {
-          '{COPY} "../%{NetworkingBinDir}/libprotobufd.dll" "%{cfg.targetdir}"'
+          'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libprotobufd.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libprotobufd.dll" "%{cfg.targetdir}" > nul'
        }
 
    filter { "system:windows", "configurations:Release or Dist" }
        postbuildcommands
        {
-          '{COPY} "../%{NetworkingBinDir}/libprotobuf.dll" "%{cfg.targetdir}"'
+          'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libprotobuf.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libprotobuf.dll" "%{cfg.targetdir}" > nul'
        }
 
    filter "configurations:Debug"

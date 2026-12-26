@@ -64,3 +64,6 @@ Vendor/Catch2/single_include/catch2/*.h  # Only if auto-downloaded
 Client/Assets/Models/*.glb
 Client/Assets/Models/*.gltf
 Client/Assets/Environment/*.hdr
+
+# Prebuilt GameNetworkingSockets binaries (headers tracked under Vendor/GameNetworkingSockets/include)
+Vendor/GameNetworkingSockets/bin/
