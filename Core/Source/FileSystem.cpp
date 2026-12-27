@@ -1,20 +1,17 @@
 #include "FileSystem.h"
-#include <windows.h>
+#include "Platform/RunePlatform.h"
 #include <filesystem>
 
 namespace Rune {
 
 std::string GetExecutablePath()
 {
-	char buffer[MAX_PATH];
-	GetModuleFileNameA(GetModuleHandle(nullptr), buffer, MAX_PATH);
-	return std::string(buffer);
+	return Platform::ExecutablePathGet().string();
 }
 
 std::string GetExecutableDirectory()
 {
-	std::string path = GetExecutablePath();
-	return std::filesystem::path(path).parent_path().string();
+	return Platform::ExecutableDirectoryGet().string();
 }
 
 }

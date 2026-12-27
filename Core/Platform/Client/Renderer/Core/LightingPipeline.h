@@ -194,9 +194,10 @@ namespace Rune
 
 		// Default opaque, back-face-culled pipeline for a lighting method.
 		VkPipeline PipelineGet(LightingMethod method) const;
-		// Solid and Blend pipelines render in the post-refraction pass and sample the opaque
-		// snapshot. Solid covers transmissive materials (alpha 1, so the depth buffer resolves
-		// overlap); Blend covers alpha-blended materials and does not write depth.
+		// Solid and Blend pipelines render in the post-refraction pass and sample the scene
+		// color snapshot. Solid covers transmissive materials (alpha 1, depth test + write);
+		// Blend covers alpha-blended materials (alpha blending without depth writes). Both are
+		// drawn together back-to-front, refreshing the snapshot between refracting layers.
 		VkPipeline PipelineGet(LightingMethod method, Pass pass, CullMode cullMode) const;
 		// Depth-only directional shadow casters (alpha-masked fragments are discarded).
 		VkPipeline ShadowPipelineGet(CullMode cullMode) const;

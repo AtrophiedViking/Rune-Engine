@@ -8,6 +8,12 @@ workspace "Basic-Server"
    filter "system:windows"
    buildoptions { "/EHsc", "/Zc:preprocessor", "/Zc:__cplusplus" }
 
+   filter "system:linux"
+      defines { "PLATFORM_LINUX" }
+      buildoptions { "-fPIC", "-pthread" }
+      links { "pthread", "dl", "m" }
+      location "build/gmake2-server"
+
 OutputDir = "%{cfg.system}-%{cfg.architecture}/%{cfg.buildcfg}"
 NetworkingBinDir = "vendor/GameNetworkingSockets/bin/%{cfg.system}/%{cfg.buildcfg}"
 

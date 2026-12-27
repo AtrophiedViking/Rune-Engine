@@ -125,6 +125,36 @@ void ClientLayer::RenderInspector()
 					ImGui::Checkbox("Visible", &mesh->Visible);
 				}
 			}
+
+			if (const auto* scriptComponent = registry.TryGet<Rune::ScriptComponent>(m_SelectedEntity);
+				scriptComponent && !scriptComponent->Empty())
+			{
+				ImGui::SeparatorText("Scripts");
+				const auto& assets = Rune::Application::Get().AssetRegistryGet();
+				for (const Rune::AssetId scriptId : scriptComponent->Scripts)
+				{
+					const Rune::ScriptAsset* script = assets.ScriptTryGet(scriptId);
+					ImGui::PushID(static_cast<int>(scriptId));
+					ImGui::TextUnformatted(script ? script->Name.c_str() : "Missing script");
+					if (script)
+					{
+						ImGui::SameLine();
+						ImGui::TextDisabled(script->Kind == Rune::ScriptKind::NodeGraph ? "[Graph]" : "[Lua]");
+						ImGui::SameLine();
+						if (ImGui::SmallButton("Edit"))
+							SelectScript(scriptId);
+					}
+					ImGui::PopID();
+				}
+				for (const std::string& behavior : scriptComponent->Behaviors)
+				{
+					ImGui::PushID(behavior.c_str());
+					ImGui::TextUnformatted(behavior.c_str());
+					ImGui::SameLine();
+					ImGui::TextDisabled("[C++]");
+					ImGui::PopID();
+				}
+			}
 		}
 
 		if (!entitySelected)

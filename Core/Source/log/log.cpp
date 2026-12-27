@@ -2,6 +2,11 @@
 
 namespace Rune
 {
+	std::shared_ptr<spdlog::logger> LoggerHandleGet()
+	{
+		return spdlog::get(RUNE_LOGGER);
+	}
+
 	Logger::Logger(std::string name)
 	{
 		m_ConsoleSink = std::make_shared<LogSink>();

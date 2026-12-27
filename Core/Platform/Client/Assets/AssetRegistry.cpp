@@ -57,11 +57,11 @@ namespace Rune
 		m_Allocator = renderer.AllocatorGet();
 		m_Device = renderer.LogicalDeviceGet();
 
-		std::error_code ec;
-		m_SourceFolder = std::filesystem::weakly_canonical(
-			std::filesystem::absolute("../Client/Assets/Models"), ec);
-		if (ec)
-			m_SourceFolder = std::filesystem::absolute("../Client/Assets/Models").lexically_normal();
+		// Asset roots are supplied by the active project (ProjectLoad calls
+		// SourceFolderSet); the registry does not implicitly fall back to files
+		// inside the engine repository.
+		m_SourceFolder.clear();
+		m_ScriptsFolder.clear();
 
 		const std::uint8_t white[4] = { 255, 255, 255, 255 };
 		if (!TextureUpload(renderer, white, 1, 1, m_DefaultTexture))
@@ -86,6 +86,11 @@ namespace Rune
 
 	bool AssetRegistry::SourceFolderSet(const std::filesystem::path& folder)
 	{
+		if (folder.empty())
+		{
+			RUNE_WARN("AssetRegistry: source folder is empty");
+			return false;
+		}
 		std::error_code ec;
 		const std::filesystem::path fullPath = std::filesystem::weakly_canonical(
 			std::filesystem::absolute(folder), ec);
@@ -95,8 +100,19 @@ namespace Rune
 			return false;
 		}
 		m_SourceFolder = fullPath;
+		m_ScriptsFolder = fullPath / "Scripts";
 		RUNE_INFO("Asset source folder set to: {}", m_SourceFolder.string());
 		return true;
+	}
+
+	void AssetRegistry::ScriptsFolderSet(const std::filesystem::path& folder)
+	{
+		m_ScriptsFolder = folder;
+	}
+
+	void AssetRegistry::ScriptsClear()
+	{
+		m_Scripts.clear();
 	}
 
 	std::filesystem::path AssetRegistry::ResolvePath(const std::filesystem::path& file) const
@@ -747,6 +763,7 @@ namespace Rune
 		if (skeleton.joints[static_cast<std::size_t>(boneIndex)].parent == newParentIndex)
 		{
 			skeleton.joints[static_cast<std::size_t>(boneIndex)].localOffset = newLocalOffset;
+			skeleton.joints[static_cast<std::size_t>(boneIndex)].reparented = true;
 			return true;
 		}
 
@@ -762,6 +779,7 @@ namespace Rune
 
 		skeleton.joints[static_cast<std::size_t>(boneIndex)].parent = newParentIndex;
 		skeleton.joints[static_cast<std::size_t>(boneIndex)].localOffset = newLocalOffset;
+		skeleton.joints[static_cast<std::size_t>(boneIndex)].reparented = true;
 
 		// Rebuild parent-before-child evaluation order; a reparent can move a bone
 		// to a later part of the skeleton.
@@ -808,5 +826,149 @@ namespace Rune
 	const AnimationAsset& AssetRegistry::AnimationGet(AssetId h) const
 	{
 		return m_Animations[h];
+	}
+
+	std::string AssetRegistry::ScriptUniqueNameGet(const std::string& base) const
+	{
+		std::string name = base.empty() ? "Script" : base;
+		const auto nameTaken = [&](const std::string& candidate) {
+			return std::any_of(m_Scripts.begin(), m_Scripts.end(),
+				[&](const ScriptAsset& script) { return script.Alive && script.Name == candidate; });
+		};
+		if (!nameTaken(name))
+			return name;
+		for (int suffix = 2; suffix < 10000; ++suffix)
+		{
+			std::string candidate = name + " " + std::to_string(suffix);
+			if (!nameTaken(candidate))
+				return candidate;
+		}
+		return name;
+	}
+
+	AssetId AssetRegistry::ScriptCreate(const std::string& name, ScriptKind kind)
+	{
+		ScriptAsset script;
+		script.Id = static_cast<AssetId>(m_Scripts.size());
+		script.Name = ScriptUniqueNameGet(name);
+		script.Kind = kind;
+		if (kind == ScriptKind::NodeGraph)
+			ScriptNodeGraphSourceSync(script);
+		else
+			script.Source = ScriptDefaultSourceGet(script.Name);
+		const std::string stem = ScriptStemGet(script.Name);
+		if (!m_ScriptsFolder.empty())
+		{
+			std::error_code ec;
+			script.SourcePath = m_ScriptsFolder / (stem + ".lua");
+			for (int suffix = 2; std::filesystem::exists(script.SourcePath, ec); ++suffix)
+				script.SourcePath = m_ScriptsFolder / (stem + "_" + std::to_string(suffix) + ".lua");
+
+			std::string error;
+			if (!ScriptFileWrite(script.SourcePath, script, error))
+			{
+				RUNE_WARN("Script '{}' created in memory only: {}", script.Name, error);
+				script.Dirty = true;
+			}
+		}
+		else
+		{
+			script.Dirty = true;
+		}
+		m_Scripts.push_back(std::move(script));
+		return m_Scripts.back().Id;
+	}
+
+	bool AssetRegistry::ScriptDelete(AssetId id)
+	{
+		ScriptAsset* script = ScriptTryGetMutable(id);
+		if (!script)
+			return false;
+		script->Alive = false;
+		script->Name.clear();
+		script->Source.clear();
+		script->Nodes.clear();
+		script->Links.clear();
+		script->SourcePath.clear();
+		script->Dirty = false;
+		return true;
+	}
+
+	ScriptAsset* AssetRegistry::ScriptTryGetMutable(AssetId id)
+	{
+		return id < m_Scripts.size() && m_Scripts[id].Alive ? &m_Scripts[id] : nullptr;
+	}
+
+	const ScriptAsset* AssetRegistry::ScriptTryGet(AssetId id) const
+	{
+		return id < m_Scripts.size() && m_Scripts[id].Alive ? &m_Scripts[id] : nullptr;
+	}
+
+	AssetId AssetRegistry::ScriptLoadFromFile(const std::filesystem::path& file)
+	{
+		ScriptAsset script;
+		std::string error;
+		if (!ScriptFileRead(file, script, error))
+		{
+			RUNE_WARN("Script load failed: {}", error);
+			return INVALID_ASSET_ID;
+		}
+		// Re-opening a project reloads its script files; reuse the existing script
+		// id for the same source path and refresh its contents instead of adding
+		// duplicate entries to the script selector.
+		const std::string fileKey = PathKeyGet(file);
+		for (ScriptAsset& existing : m_Scripts)
+		{
+			if (!existing.Alive || existing.SourcePath.empty() || PathKeyGet(existing.SourcePath) != fileKey)
+				continue;
+			const AssetId id = existing.Id;
+			script.Id = id;
+			script.Alive = true;
+			existing = std::move(script);
+			return id;
+		}
+		script.Id = static_cast<AssetId>(m_Scripts.size());
+		script.Alive = true;
+		const AssetId id = script.Id;
+		m_Scripts.push_back(std::move(script));
+		return id;
+	}
+
+	bool AssetRegistry::ScriptSave(AssetId id, std::string& error)
+	{
+		ScriptAsset* script = ScriptTryGetMutable(id);
+		if (!script)
+		{
+			error = "Unknown script id #" + std::to_string(id);
+			return false;
+		}
+		if (script->SourcePath.empty())
+		{
+			const std::string stem = ScriptStemGet(script->Name);
+			std::error_code ec;
+			std::filesystem::path path = m_ScriptsFolder / (stem + ".lua");
+			for (int suffix = 2; std::filesystem::exists(path, ec); ++suffix)
+				path = m_ScriptsFolder / (stem + "_" + std::to_string(suffix) + ".lua");
+			script->SourcePath = path;
+		}
+		if (!ScriptFileWrite(script->SourcePath, *script, error))
+			return false;
+		script->Dirty = false;
+		return true;
+	}
+
+	bool AssetRegistry::ScriptSaveToFile(AssetId id, const std::filesystem::path& file, std::string& error)
+	{
+		ScriptAsset* script = ScriptTryGetMutable(id);
+		if (!script)
+		{
+			error = "Unknown script id #" + std::to_string(id);
+			return false;
+		}
+		if (!ScriptFileWrite(file, *script, error))
+			return false;
+		script->SourcePath = file;
+		script->Dirty = false;
+		return true;
 	}
 }

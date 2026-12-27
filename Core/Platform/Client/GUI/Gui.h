@@ -76,6 +76,8 @@ public:
     ImGuiContext* ContextGet() { return m_Context; }
     ImGuiIO& IoGet() { return ImGui::GetIO(); }
     const std::string& LayoutFileGet() const { return m_LayoutFile; }
+    // Switches the ImGui ini/theme files for a newly opened project.
+    void LayoutFileSet(const std::string& path);
 
     // Font management
     ImFont* LoadFont(const std::string& path, float size = 16.0f);

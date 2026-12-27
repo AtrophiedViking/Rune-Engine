@@ -1,5 +1,6 @@
 #pragma once
 #include "AssetTypes.h"
+#include "../Scripting/ScriptAsset.h"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -71,6 +72,25 @@ namespace Rune
 		const AnimationAsset* AnimationTryGet(AssetId h) const;
 		const AnimationAsset& AnimationGet(AssetId h) const;
 
+		// Lua scripts and node graph scripts (compiled to Lua on save) are
+		// authored under Assets/Scripts and attached through ScriptComponent.
+		// Both run through LuaScriptRuntime. Creating or editing a script does
+		// not invalidate GPU asset resources.
+		AssetId ScriptCreate(const std::string& name, ScriptKind kind = ScriptKind::Lua);
+		bool ScriptDelete(AssetId id);
+		ScriptAsset* ScriptTryGetMutable(AssetId id);
+		const ScriptAsset* ScriptTryGet(AssetId id) const;
+		const std::vector<ScriptAsset>& ScriptsGet() const { return m_Scripts; }
+		// Removes all loaded project scripts (used when switching projects).
+		void ScriptsClear();
+		AssetId ScriptLoadFromFile(const std::filesystem::path& file);
+		// Writes script.Source to its SourcePath (assigned when created/loaded).
+		bool ScriptSave(AssetId id, std::string& error);
+		bool ScriptSaveToFile(AssetId id, const std::filesystem::path& file, std::string& error);
+		std::string ScriptUniqueNameGet(const std::string& base) const;
+		void ScriptsFolderSet(const std::filesystem::path& folder);
+		const std::filesystem::path& ScriptsFolderGet() const { return m_ScriptsFolder; }
+
 	private:
 		enum class AssetLoadState : std::uint8_t
 		{
@@ -120,8 +140,10 @@ namespace Rune
 		std::vector<MaterialAsset> m_Materials;
 		std::vector<SkeletonAsset> m_Skeletons;
 		std::vector<AnimationAsset> m_Animations;
+		std::vector<ScriptAsset> m_Scripts;
 		std::vector<std::unique_ptr<AsyncLoadJob>> m_AsyncLoads;
 		std::filesystem::path m_SourceFolder;
+		std::filesystem::path m_ScriptsFolder;
 		bool m_HotReloadEnabled = true;
 		std::uint64_t m_ContentRevision = 0;
 	};

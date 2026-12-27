@@ -85,9 +85,9 @@ namespace Rune
 		};
 
 		// Alpha-blended materials composite back-to-front without depth writes. Transmissive
-		// Disney BSDF materials emit alpha 1 and refract the opaque snapshot, so they render
-		// as depth-writing solids: the depth buffer resolves overlap with opaque and other
-		// transmissive surfaces. Transmission is only evaluated by FullBSDF.
+		// Disney BSDF materials emit alpha 1, write depth and refract the scene color snapshot,
+		// so both kinds are ordered back-to-front together and the snapshot is refreshed after
+		// every deeper transparent layer. Transmission is only evaluated by FullBSDF.
 		DrawClass DrawClassGet(const MaterialAsset& material, LightingMethod method)
 		{
 			if (material.alphaMode == MaterialAlphaMode::Blend)
@@ -106,6 +106,7 @@ namespace Rune
 			const MeshAsset* Mesh = nullptr;
 			VkDescriptorSet SkinSet = VK_NULL_HANDLE;
 			glm::mat4 Model{ 1.0f };
+			DrawClass Class = DrawClass::Opaque;
 			float SortDepth = 0.0f;
 			uint32_t FirstIndex = 0;
 			uint32_t IndexCount = 0;
@@ -529,8 +530,7 @@ namespace Rune
 			m_ColliderRenderer->Prepare(scene, m_PhysicsDebugSettings);
 
 		std::vector<MeshDrawItem> opaqueItems;
-		std::vector<MeshDrawItem> solidItems;
-		std::vector<MeshDrawItem> blendItems;
+		std::vector<MeshDrawItem> transparentItems;
 		glm::vec3 casterBoundsMin(std::numeric_limits<float>::max());
 		glm::vec3 casterBoundsMax(std::numeric_limits<float>::lowest());
 		bool hasCasterBounds = false;
@@ -616,6 +616,7 @@ namespace Rune
 					if (!material)
 						material = &DefaultMaterialGet();
 
+					const DrawClass drawClass = DrawClassGet(*material, m_LightingMethod);
 					MeshDrawItem item;
 					item.Entity = entity;
 					item.MaterialId = materialId;
@@ -625,23 +626,26 @@ namespace Rune
 					item.SkinSet = skinSet;
 					item.Model = modelMatrix;
 					item.SortDepth = sortDepth;
+					item.Class = drawClass;
 					item.FirstIndex = firstIndex;
 					item.IndexCount = indexCount;
 					item.HasWorldBounds = hasMeshWorldBounds;
 					item.WorldBoundsMin = meshWorldMin;
 					item.WorldBoundsMax = meshWorldMax;
-					const DrawClass drawClass = DrawClassGet(*material, m_LightingMethod);
-					if (drawClass == DrawClass::Blend)
+					if (drawClass == DrawClass::Opaque)
 					{
-						blendItems.push_back(item);
+						opaqueItems.push_back(item);
+						if (hasMeshWorldBounds)
+						{
+							casterBoundsMin = glm::min(casterBoundsMin, meshWorldMin);
+							casterBoundsMax = glm::max(casterBoundsMax, meshWorldMax);
+							hasCasterBounds = true;
+						}
 					}
 					else
 					{
-						if (drawClass == DrawClass::Solid)
-							solidItems.push_back(item);
-						else
-							opaqueItems.push_back(item);
-						if (hasMeshWorldBounds)
+						transparentItems.push_back(item);
+						if (drawClass == DrawClass::Solid && hasMeshWorldBounds)
 						{
 							casterBoundsMin = glm::min(casterBoundsMin, meshWorldMin);
 							casterBoundsMax = glm::max(casterBoundsMax, meshWorldMax);
@@ -660,13 +664,13 @@ namespace Rune
 			}
 		});
 
-		// Transmissive solids write depth, so the depth buffer resolves their overlap.
-		// Front-to-back maximizes early depth rejection.
-		std::stable_sort(solidItems.begin(), solidItems.end(),
+		// Opaque surfaces write depth; front-to-back order maximizes early depth rejection.
+		std::stable_sort(opaqueItems.begin(), opaqueItems.end(),
 			[](const MeshDrawItem& a, const MeshDrawItem& b) { return a.SortDepth < b.SortDepth; });
 
-		// Alpha-blended surfaces do not write depth, so draw the farthest instances first.
-		std::stable_sort(blendItems.begin(), blendItems.end(),
+		// Every transparent surface composites back-to-front: alpha blends over what is
+		// behind them, and transmissive solids refract the snapshot of all deeper layers.
+		std::stable_sort(transparentItems.begin(), transparentItems.end(),
 			[](const MeshDrawItem& a, const MeshDrawItem& b) { return a.SortDepth > b.SortDepth; });
 
 		const ShadowFrameData shadowFrame = hasCasterBounds && m_ShadowFramebuffer != VK_NULL_HANDLE &&
@@ -791,8 +795,11 @@ namespace Rune
 			};
 			for (const MeshDrawItem& item : opaqueItems)
 				drawShadowCaster(item);
-			for (const MeshDrawItem& item : solidItems)
-				drawShadowCaster(item);
+			for (const MeshDrawItem& item : transparentItems)
+			{
+				if (item.Class == DrawClass::Solid)
+					drawShadowCaster(item);
+			}
 
 			vkCmdEndRenderPass(commandBuffer);
 		}
@@ -1083,35 +1090,132 @@ namespace Rune
 				0, 0, nullptr, 0, nullptr, 1, &depthBackBarrier);
 		}
 
-		VkRenderPassBeginInfo transparentPassInfo{};
-		transparentPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-		transparentPassInfo.renderPass = m_TransparentRenderPass;
-		transparentPassInfo.framebuffer = m_TransparentFramebuffer;
-		transparentPassInfo.renderArea = { { 0, 0 }, m_Extent };
-		transparentPassInfo.clearValueCount = 0;
-		vkCmdBeginRenderPass(commandBuffer, &transparentPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+		// Transparent pass: every alpha-blended and transmissive surface composites
+		// back-to-front. Transmissive solids write depth and refract the scene color
+		// snapshot, so the snapshot is refreshed between transparent layers; the pass
+		// ends in SHADER_READ_ONLY_OPTIMAL and loads its attachments, letting it be
+		// closed and reopened around each copy.
+		bool snapshotDirty = giReady; // GI composite rewrote color after the pre-GI snapshot.
+		auto beginTransparentPass = [&]() {
+			VkRenderPassBeginInfo transparentPassInfo{};
+			transparentPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+			transparentPassInfo.renderPass = m_TransparentRenderPass;
+			transparentPassInfo.framebuffer = m_TransparentFramebuffer;
+			transparentPassInfo.renderArea = { { 0, 0 }, m_Extent };
+			transparentPassInfo.clearValueCount = 0;
+			vkCmdBeginRenderPass(commandBuffer, &transparentPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+			vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+			vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+			resetDrawState();
+		};
+		auto endTransparentPass = [&]() {
+			vkCmdEndRenderPass(commandBuffer);
+		};
+		auto refreshSnapshot = [&]() {
+			if (!snapshotDirty)
+				return;
+			endTransparentPass();
 
-		vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-		vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+			VkImageMemoryBarrier colorSrcBarrier{};
+			colorSrcBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			colorSrcBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+			colorSrcBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			colorSrcBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			colorSrcBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			colorSrcBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			colorSrcBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			colorSrcBarrier.image = m_ColorImage;
+			colorSrcBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			vkCmdPipelineBarrier(commandBuffer,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &colorSrcBarrier);
 
-		boundPipeline = VK_NULL_HANDLE;
-		boundVertexBuffer = VK_NULL_HANDLE;
-		boundIndexBuffer = VK_NULL_HANDLE;
-		sceneSetBound = false;
+			VkImageMemoryBarrier snapshotDstBarrier{};
+			snapshotDstBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			snapshotDstBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			snapshotDstBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			snapshotDstBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			snapshotDstBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			snapshotDstBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			snapshotDstBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			snapshotDstBarrier.image = m_SceneColorCopyImage;
+			snapshotDstBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			vkCmdPipelineBarrier(commandBuffer,
+				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &snapshotDstBarrier);
 
-		for (const MeshDrawItem& item : solidItems)
+			VkImageCopy copyRegion{};
+			copyRegion.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+			copyRegion.srcOffset = { 0, 0, 0 };
+			copyRegion.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+			copyRegion.dstOffset = { 0, 0, 0 };
+			copyRegion.extent = { m_Extent.width, m_Extent.height, 1 };
+			vkCmdCopyImage(commandBuffer,
+				m_ColorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				m_SceneColorCopyImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
+
+			VkImageMemoryBarrier snapshotSampleBarrier{};
+			snapshotSampleBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			snapshotSampleBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			snapshotSampleBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			snapshotSampleBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			snapshotSampleBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			snapshotSampleBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			snapshotSampleBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			snapshotSampleBarrier.image = m_SceneColorCopyImage;
+			snapshotSampleBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			vkCmdPipelineBarrier(commandBuffer,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &snapshotSampleBarrier);
+
+			VkImageMemoryBarrier colorAttachmentBarrier{};
+			colorAttachmentBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			colorAttachmentBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			colorAttachmentBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+			colorAttachmentBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			colorAttachmentBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			colorAttachmentBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			colorAttachmentBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			colorAttachmentBarrier.image = m_ColorImage;
+			colorAttachmentBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			vkCmdPipelineBarrier(commandBuffer,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &colorAttachmentBarrier);
+
+			snapshotDirty = false;
+			beginTransparentPass();
+		};
+
+		// Only transmissive FullBSDF materials sample the scene color snapshot. Blends skip
+		// the copy until a deeper layer actually needs to refract them.
+		auto itemRefractsScene = [&](const MeshDrawItem& item) {
+			return m_LightingMethod == LightingMethod::FullBSDF && !item.Material->unlit &&
+				item.Material->transmissionFactor > 0.0f;
+		};
+
+		beginTransparentPass();
+
+		for (const MeshDrawItem& item : transparentItems)
 		{
-			// Transmissive materials emit alpha 1; render both faces with depth writes so the
-			// nearest surface wins instead of relying on draw order.
-			const LightingPipeline::CullMode cullMode = item.Material->doubleSided
-				? LightingPipeline::CullMode::None
-				: LightingPipeline::CullMode::Back;
-			drawItem(item, LightingPipeline::Pass::Solid, cullMode);
-		}
+			if (itemRefractsScene(item))
+				refreshSnapshot();
 
-		for (const MeshDrawItem& item : blendItems)
-		{
-			if (item.Material->doubleSided)
+			if (item.Class == DrawClass::Solid)
+			{
+				if (item.Material->doubleSided)
+				{
+					// Back faces first, then refresh the snapshot so front faces refract them.
+					drawItem(item, LightingPipeline::Pass::Solid, LightingPipeline::CullMode::Front);
+					snapshotDirty = true;
+					refreshSnapshot();
+					drawItem(item, LightingPipeline::Pass::Solid, LightingPipeline::CullMode::Back);
+				}
+				else
+				{
+					drawItem(item, LightingPipeline::Pass::Solid, LightingPipeline::CullMode::Back);
+				}
+			}
+			else if (item.Material->doubleSided)
 			{
 				// Back faces first, then camera-facing surfaces, so a single double-sided
 				// transparent mesh composites in the right order without depth writes.
@@ -1122,12 +1226,13 @@ namespace Rune
 			{
 				drawItem(item, LightingPipeline::Pass::Blend, LightingPipeline::CullMode::Back);
 			}
+			snapshotDirty = true;
 		}
 
 		if (collidersReady)
 			m_ColliderRenderer->Render(commandBuffer, camera.ViewProjection);
 
-		vkCmdEndRenderPass(commandBuffer);
+		endTransparentPass();
 
 		VkImageMemoryBarrier sampleBarrier{};
 		sampleBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;

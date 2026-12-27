@@ -58,7 +58,10 @@ int main(int argc, char** argv) try
 
 	Rune::ApplicationConfig config;
 	config.Name = "Rune Engine";
-	config.windowConfig.Title = "Launcher";
+	config.windowConfig.Title = "Rune Engine Launcher";
+	config.windowConfig.Width = 820;
+	config.windowConfig.Height = 540;
+	config.windowConfig.Gui.LayoutFile = "";
 
 	Rune::Application app(config);
 	auto mainWindow = app.WindowCreate(config.windowConfig);
@@ -72,7 +75,7 @@ catch (const std::exception& error)
 	return 1;
 }
 
-#if defined(RELEASE) || defined(DIST)
+#if defined(PLATFORM_WINDOWS) && (defined(RELEASE) || defined(DIST))
 #include <Windows.h>
 #include <stdlib.h>
 

@@ -11,10 +11,10 @@ project "Server"
    {
       "Source",
 	  -- Include
-      "../Core/source",
-      "../vendor/GameNetworkingSockets/include",
-      "../vendor/glm",
-      "../vender/GLFW/include"
+      "../Core/Source",
+      "../Vendor/GameNetworkingSockets/include",
+      "../Vendor/glm",
+      "../Vendor/glfw/include"
    }
 
    links

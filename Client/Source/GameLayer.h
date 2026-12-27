@@ -2,6 +2,8 @@
 #include "Layer.h"
 #include "Assets/ProjectFile.h"
 #include "ECS/Resource/Scene.h"
+#include "Scripting/GameplayModule.h"
+#include "Scripting/LuaScriptRuntime.h"
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -36,6 +38,8 @@ private:
 	Rune::Scene m_Scene;
 	std::unique_ptr<Rune::ViewportRenderer> m_ViewportRenderer;
 	std::unique_ptr<Rune::PhysicsWorld> m_PhysicsWorld;
+	Rune::LuaScriptRuntime m_LuaRuntime;
+	Rune::GameplayModule m_GameplayModule;
 	VkDescriptorSet m_ViewportTexture = VK_NULL_HANDLE;
 	std::string m_LoadError;
 	bool m_Loaded = false;

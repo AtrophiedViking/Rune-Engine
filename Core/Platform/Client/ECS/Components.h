@@ -64,6 +64,18 @@ namespace Rune
 		std::vector<BoneTransformOverride> BoneOverrides;
 	};
 
+	// Scripts attached to an entity. Scripts are Lua script assets executed by
+	// LuaScriptRuntime; Behaviors are native C++ gameplay behaviors registered by
+	// Gameplay.dll and dispatched by GameplayModule. Both can be added and removed
+	// from the Scene Graph entity context menu.
+	struct ScriptComponent
+	{
+		std::vector<AssetId> Scripts;
+		std::vector<std::string> Behaviors;
+
+		bool Empty() const { return Scripts.empty() && Behaviors.empty(); }
+	};
+
 	enum class RigidBodyType
 	{
 		Static,

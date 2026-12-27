@@ -12,8 +12,8 @@ project "Core-Headless"
       "Source",
       "Platform/Server",
 	  -- Include
-      "../vendor/GameNetworkingSockets/include",
-      "../vendor/glm",
+      "../Vendor/GameNetworkingSockets/include",
+      "../Vendor/glm",
    }
 
    links

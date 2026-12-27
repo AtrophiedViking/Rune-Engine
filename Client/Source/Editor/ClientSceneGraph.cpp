@@ -8,6 +8,7 @@
 #include "Editor/EditorTransform.h"
 #include "log/log.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <algorithm>
 #include <string>
 #include <utility>
@@ -17,12 +18,19 @@ namespace
 {
 	constexpr const char* EntityDragPayload = "RUNE_ENTITY";
 	constexpr const char* ColliderDragPayloadType = "RUNE_COLLIDER";
+	constexpr const char* ConstraintDragPayloadType = "RUNE_CONSTRAINT";
 	constexpr const char* BoneDragPayloadType = "RUNE_BONE";
 
 	struct ColliderDragPayload
 	{
 		Rune::EntityId Entity = Rune::InvalidEntityId;
 		int ColliderIndex = -1;
+	};
+
+	struct ConstraintDragPayload
+	{
+		Rune::EntityId Owner = Rune::InvalidEntityId;
+		int ConstraintIndex = -1;
 	};
 
 	struct BoneDragPayload
@@ -41,18 +49,101 @@ namespace
 		return Rune::PhysicsBodyRef{ entity, collider.Target == Rune::ColliderTarget::Bone ? colliderIndex : -1 };
 	}
 
-	bool EntityBodyAvailableGet(const Rune::Registry& registry, Rune::EntityId entity)
+	bool BodyRefsEqual(const Rune::PhysicsBodyRef& a, const Rune::PhysicsBodyRef& b)
 	{
-		const auto* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
-		if (!body)
-			return true; // Drop creates a rigid body for the target entity.
-		return body->Enabled && !body->Ragdoll;
+		return a.Entity == b.Entity && a.Collider == b.Collider;
 	}
 
-	void DrawDropHighlight()
+	bool PhysicsBodyRefUsableGet(const Rune::Registry& registry, const Rune::PhysicsBodyRef& ref)
+	{
+		if (ref.Entity == Rune::InvalidEntityId || !registry.Alive(ref.Entity))
+			return false;
+		const auto* body = registry.TryGet<Rune::RigidBodyComponent>(ref.Entity);
+		if (ref.Collider < 0)
+			return !body || (body->Enabled && !body->Ragdoll);
+		if (!body || !body->Enabled)
+			return false;
+		if (ref.Collider >= static_cast<int>(body->Colliders.size()))
+			return false;
+		const Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(ref.Collider)];
+		return collider.Enabled && collider.Target == Rune::ColliderTarget::Bone;
+	}
+
+	bool EntityPayloadGet(const ImGuiPayload* payload, Rune::EntityId& entity)
+	{
+		if (!payload || !payload->IsDataType(EntityDragPayload) ||
+			payload->DataSize != sizeof(Rune::EntityId) || !payload->Data)
+		{
+			return false;
+		}
+		entity = *static_cast<const Rune::EntityId*>(payload->Data);
+		return entity != Rune::InvalidEntityId;
+	}
+
+	bool ColliderPayloadGet(const ImGuiPayload* payload, const Rune::Registry& registry, Rune::PhysicsBodyRef& ref)
+	{
+		if (!payload || !payload->IsDataType(ColliderDragPayloadType) ||
+			payload->DataSize != sizeof(ColliderDragPayload) || !payload->Data)
+		{
+			return false;
+		}
+		const auto& source = *static_cast<const ColliderDragPayload*>(payload->Data);
+		ref = ColliderBodyRefGet(registry, source.Entity, source.ColliderIndex);
+		return ref.Entity != Rune::InvalidEntityId;
+	}
+
+	bool ConstraintPayloadGet(const ImGuiPayload* payload, ConstraintDragPayload& constraint)
+	{
+		if (!payload || !payload->IsDataType(ConstraintDragPayloadType) ||
+			payload->DataSize != sizeof(ConstraintDragPayload) || !payload->Data)
+		{
+			return false;
+		}
+		constraint = *static_cast<const ConstraintDragPayload*>(payload->Data);
+		return constraint.Owner != Rune::InvalidEntityId && constraint.ConstraintIndex >= 0;
+	}
+
+	bool BonePayloadGet(const ImGuiPayload* payload, BoneDragPayload& bone)
+	{
+		if (!payload || !payload->IsDataType(BoneDragPayloadType) ||
+			payload->DataSize != sizeof(BoneDragPayload) || !payload->Data)
+		{
+			return false;
+		}
+		bone = *static_cast<const BoneDragPayload*>(payload->Data);
+		return bone.Entity != Rune::InvalidEntityId &&
+			bone.SkeletonSlot >= 0 && bone.BoneIndex >= 0;
+	}
+
+	std::string PhysicsBodyRefLabelGet(const Rune::Registry& registry, const Rune::AssetRegistry& assets,
+		const Rune::PhysicsBodyRef& ref);
+
+	bool EntityBodyAvailableGet(const Rune::Registry& registry, Rune::EntityId entity)
+	{
+		return PhysicsBodyRefUsableGet(registry, Rune::PhysicsBodyRef{ entity, -1 });
+	}
+
+	void DrawDropHighlight(ImU32 color = IM_COL32(255, 180, 60, 255))
 	{
 		ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-			IM_COL32(255, 180, 60, 255), 0.0f, 0, 2.0f);
+			color, 0.0f, 0, 2.0f);
+	}
+
+	// ImGui rejects tree-node label clicks while Ctrl/Shift/Alt are held so
+	// applications can implement multi-selection. Re-arm the node as active on
+	// the press frame so modifier drags (reparent vs. constraint) still start.
+	void ArmTreeDragWithModifiers()
+	{
+		const ImGuiIO& io = ImGui::GetIO();
+		if (!(io.KeyCtrl || io.KeyAlt))
+			return;
+		if (!ImGui::IsItemHovered() || !ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+			return;
+		ImGuiContext* context = ImGui::GetCurrentContext();
+		if (!context || !context->CurrentWindow)
+			return;
+		ImGui::SetActiveID(ImGui::GetItemID(), context->CurrentWindow);
+		context->ActiveIdMouseButton = ImGuiMouseButton_Left;
 	}
 
 	const Rune::SkeletonAsset* EntitySkeletonGet(
@@ -67,6 +158,38 @@ namespace
 		if (slot >= model->skeletonIds.size())
 			slot = 0;
 		return assets.SkeletonTryGet(model->skeletonIds[slot]);
+	}
+
+	const char* ColliderShapeName(Rune::ColliderType shape);
+
+	std::string PhysicsBodyRefLabelGet(const Rune::Registry& registry, const Rune::AssetRegistry& assets,
+		const Rune::PhysicsBodyRef& ref)
+	{
+		if (ref.Entity == Rune::InvalidEntityId)
+			return "None";
+		const auto* name = registry.TryGet<Rune::NameComponent>(ref.Entity);
+		const std::string entityName = name ? name->Name : "Entity";
+		if (ref.Collider < 0)
+			return entityName + " (Entity)";
+		const auto* body = registry.TryGet<Rune::RigidBodyComponent>(ref.Entity);
+		if (!body || ref.Collider >= static_cast<int>(body->Colliders.size()))
+			return entityName + " (Missing Collider)";
+		const Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(ref.Collider)];
+		if (collider.Target == Rune::ColliderTarget::Bone)
+		{
+			const Rune::SkeletonAsset* skeleton = EntitySkeletonGet(registry, assets, ref.Entity, collider.SkeletonSlot);
+			if (skeleton && collider.BoneIndex >= 0 &&
+				collider.BoneIndex < static_cast<int>(skeleton->joints.size()))
+			{
+				const Rune::SkeletonJoint& joint = skeleton->joints[static_cast<std::size_t>(collider.BoneIndex)];
+				const std::string boneName = joint.name.empty()
+					? "Bone " + std::to_string(collider.BoneIndex)
+					: joint.name;
+				return entityName + " / " + boneName + " (Bone Collider)";
+			}
+			return entityName + " / Bone " + std::to_string(collider.BoneIndex) + " (Bone Collider)";
+		}
+		return entityName + " / " + collider.Name + " (" + ColliderShapeName(collider.Shape) + ")";
 	}
 
 	const char* ColliderShapeName(Rune::ColliderType shape)
@@ -144,35 +267,19 @@ void ClientLayer::RenderBoneNode(Rune::EntityId entity, int skeletonSlot,
 		m_ExpandBone = {};
 	}
 	const bool open = ImGui::TreeNodeEx("##bone", flags, "%s", label.c_str());
+	if (!m_IsPlaying)
+		ArmTreeDragWithModifiers();
 	if (!m_IsPlaying && ImGui::BeginDragDropSource())
 	{
 		BoneDragPayload payload{ entity, skeletonSlot, jointIndex };
 		ImGui::SetDragDropPayload(BoneDragPayloadType, &payload, sizeof(payload));
 		const auto* name = m_Scene.RegistryGet().TryGet<Rune::NameComponent>(entity);
 		ImGui::Text("%s / %s", name ? name->Name.c_str() : "Entity", label.c_str());
+		ImGui::TextDisabled("Drop on same-skeleton bone: reparent (Ctrl/Alt: constrain)\nDrop on another skeleton: constraint\nDrop on entity, collider or constraint to bind");
 		ImGui::EndDragDropSource();
 	}
-	if (!m_IsPlaying && ImGui::BeginDragDropTarget())
-	{
-		const ImGuiPayload* payload = ImGui::GetDragDropPayload();
-		if (payload && payload->IsDataType(BoneDragPayloadType) &&
-			payload->DataSize == sizeof(BoneDragPayload))
-		{
-			const BoneDragPayload source = *static_cast<const BoneDragPayload*>(payload->Data);
-			if (source.Entity == entity && source.SkeletonSlot == skeletonSlot &&
-				CanReparentBone(skeleton, source.BoneIndex, jointIndex))
-			{
-				DrawDropHighlight();
-				if (ImGui::AcceptDragDropPayload(BoneDragPayloadType))
-				{
-					m_PendingBoneSource = { source.Entity, source.SkeletonSlot, source.BoneIndex };
-					m_PendingBoneTarget = { entity, skeletonSlot, jointIndex };
-					m_PendingBoneReparent = true;
-				}
-			}
-		}
-		ImGui::EndDragDropTarget();
-	}
+	if (!m_IsPlaying)
+		AcceptBoneDrop(entity, skeletonSlot, jointIndex);
 	if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 		SelectBone(entity, skeletonSlot, jointIndex);
 	if (open && hasChildren)
@@ -272,35 +379,315 @@ void ClientLayer::AcceptEntityDrop(Rune::EntityId parent)
 	if (!ImGui::BeginDragDropTarget())
 		return;
 
+	auto& registry = m_Scene.RegistryGet();
 	const ImGuiPayload* payload = ImGui::GetDragDropPayload();
-	if (payload && payload->IsDataType(EntityDragPayload) && payload->DataSize == sizeof(Rune::EntityId))
+
+	Rune::EntityId child = Rune::InvalidEntityId;
+	Rune::PhysicsBodyRef colliderRef;
+	ConstraintDragPayload constraint;
+	BoneDragPayload boneSource;
+	if (EntityPayloadGet(payload, child))
 	{
-		DrawDropHighlight();
-		const Rune::EntityId child = *static_cast<const Rune::EntityId*>(payload->Data);
-		if (m_Scene.CanSetParent(child, parent))
+		const bool constraintDrop = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt;
+		if (constraintDrop && parent != Rune::InvalidEntityId)
 		{
-			if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(EntityDragPayload))
+			const Rune::PhysicsBodyRef sourceRef{ child, -1 };
+			const Rune::PhysicsBodyRef targetRef{ parent, -1 };
+			if (child != parent && PhysicsBodyRefUsableGet(registry, sourceRef) &&
+				PhysicsBodyRefUsableGet(registry, targetRef))
 			{
-				(void)accepted;
+				DrawDropHighlight();
+				if (ImGui::AcceptDragDropPayload(EntityDragPayload))
+					CreateConstraintBetweenBodies(parent, sourceRef, targetRef);
+			}
+		}
+		else if (m_Scene.CanSetParent(child, parent))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(EntityDragPayload))
 				ReparentEntity(child, parent);
+		}
+	}
+	else if (ColliderPayloadGet(payload, registry, colliderRef) && parent != Rune::InvalidEntityId)
+	{
+		const Rune::PhysicsBodyRef targetRef{ parent, -1 };
+		if (!BodyRefsEqual(colliderRef, targetRef) &&
+			PhysicsBodyRefUsableGet(registry, colliderRef) &&
+			EntityBodyAvailableGet(registry, parent))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(ColliderDragPayloadType))
+				CreateConstraintBetweenBodies(parent, colliderRef, targetRef);
+		}
+	}
+	else if (ConstraintPayloadGet(payload, constraint) && parent != Rune::InvalidEntityId &&
+		constraint.Owner != parent)
+	{
+		const auto* sourceBody = registry.TryGet<Rune::RigidBodyComponent>(constraint.Owner);
+		if (sourceBody && constraint.ConstraintIndex < static_cast<int>(sourceBody->Constraints.size()))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(ConstraintDragPayloadType))
+				MoveConstraintToEntity(constraint.Owner, constraint.ConstraintIndex, parent);
+		}
+	}
+	else if (BonePayloadGet(payload, boneSource) && parent != Rune::InvalidEntityId)
+	{
+		const Rune::PhysicsBodyRef targetRef{ parent, -1 };
+		Rune::PhysicsBodyRef resolvedBone;
+		bool needsBoneCollider = false;
+		if (PhysicsBodyRefUsableGet(registry, targetRef) &&
+			ResolveBoneBodyRef({ boneSource.Entity, boneSource.SkeletonSlot, boneSource.BoneIndex },
+				resolvedBone, needsBoneCollider))
+		{
+			(void)needsBoneCollider;
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(BoneDragPayloadType))
+			{
+				const BoneDragInfo sourceBone{ boneSource.Entity, boneSource.SkeletonSlot, boneSource.BoneIndex };
+				CreateConstraintBetweenBodies(parent, { boneSource.Entity, -1 }, targetRef, &sourceBone, nullptr);
 			}
 		}
 	}
-	else if (payload && payload->IsDataType(ColliderDragPayloadType) &&
-		payload->DataSize == sizeof(ColliderDragPayload) &&
-		parent != Rune::InvalidEntityId)
+	ImGui::EndDragDropTarget();
+}
+
+void ClientLayer::AcceptBodyRefDrop(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& targetRef,
+	int existingConstraintIndex, bool existingBodyA)
+{
+	if (!ImGui::BeginDragDropTarget())
+		return;
+
+	auto& registry = m_Scene.RegistryGet();
+	const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+	Rune::EntityId sourceEntity = Rune::InvalidEntityId;
+	Rune::PhysicsBodyRef sourceRef;
+	ConstraintDragPayload constraint;
+	BoneDragPayload boneSource;
+	const bool entityPayload = EntityPayloadGet(payload, sourceEntity);
+	if (entityPayload)
+		sourceRef = Rune::PhysicsBodyRef{ sourceEntity, -1 };
+	const bool colliderPayload = !entityPayload && ColliderPayloadGet(payload, registry, sourceRef);
+	BoneDragInfo sourceBone;
+	bool bonePayload = false;
+	bool boneNeedsCollider = false;
+	if (!entityPayload && !colliderPayload && BonePayloadGet(payload, boneSource))
 	{
-		auto& registry = m_Scene.RegistryGet();
-		if (EntityBodyAvailableGet(registry, parent))
+		sourceBone = { boneSource.Entity, boneSource.SkeletonSlot, boneSource.BoneIndex };
+		bonePayload = ResolveBoneBodyRef(sourceBone, sourceRef, boneNeedsCollider);
+	}
+	const bool constraintPayload = !entityPayload && !colliderPayload && !bonePayload &&
+		ConstraintPayloadGet(payload, constraint);
+	const bool sourceUsable = bonePayload ||
+		((entityPayload || colliderPayload) && PhysicsBodyRefUsableGet(registry, sourceRef));
+
+	if (existingConstraintIndex >= 0)
+	{
+		// Dropping an entity, collider or bone on a constraint endpoint binds that body.
+		if ((entityPayload || colliderPayload || bonePayload) && sourceUsable)
 		{
 			DrawDropHighlight();
-			const ColliderDragPayload source = *static_cast<const ColliderDragPayload*>(payload->Data);
-			if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(ColliderDragPayloadType))
+			if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(payload->DataType))
 			{
 				(void)accepted;
-				const Rune::PhysicsBodyRef sourceRef = ColliderBodyRefGet(registry, source.Entity, source.ColliderIndex);
-				CreateConstraintBetweenBodies(parent, sourceRef, Rune::PhysicsBodyRef{ parent, -1 });
+				if (bonePayload)
+					SetConstraintEndpoint(ownerEntity, existingConstraintIndex, existingBodyA, sourceRef, &sourceBone);
+				else
+					SetConstraintEndpoint(ownerEntity, existingConstraintIndex, existingBodyA, sourceRef);
 			}
+		}
+	}
+	else if (entityPayload || colliderPayload || bonePayload)
+	{
+		const bool sameRef = bonePayload
+			? (!boneNeedsCollider && BodyRefsEqual(sourceRef, targetRef))
+			: BodyRefsEqual(sourceRef, targetRef);
+		if (!sameRef && sourceUsable && PhysicsBodyRefUsableGet(registry, targetRef))
+		{
+			DrawDropHighlight();
+			if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(payload->DataType))
+			{
+				(void)accepted;
+				if (bonePayload)
+					CreateConstraintBetweenBodies(ownerEntity, sourceRef, targetRef, &sourceBone, nullptr);
+				else
+					CreateConstraintBetweenBodies(ownerEntity, sourceRef, targetRef);
+			}
+		}
+	}
+	else if (constraintPayload)
+	{
+		// Dropping a constraint on a collider retargets its Body B.
+		const auto* ownerBody = registry.TryGet<Rune::RigidBodyComponent>(constraint.Owner);
+		if (ownerBody && constraint.ConstraintIndex < static_cast<int>(ownerBody->Constraints.size()) &&
+			PhysicsBodyRefUsableGet(registry, targetRef))
+		{
+			DrawDropHighlight();
+			if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(ConstraintDragPayloadType))
+			{
+				(void)accepted;
+				SetConstraintEndpoint(constraint.Owner, constraint.ConstraintIndex, false, targetRef);
+			}
+		}
+	}
+	ImGui::EndDragDropTarget();
+}
+
+void ClientLayer::AcceptBoneDrop(Rune::EntityId entity, int skeletonSlot, int jointIndex)
+{
+	if (!ImGui::BeginDragDropTarget())
+		return;
+
+	auto& registry = m_Scene.RegistryGet();
+	const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+	const BoneDragInfo targetBone{ entity, skeletonSlot, jointIndex };
+	const auto& assets = Rune::Application::Get().AssetRegistryGet();
+	const Rune::SkeletonAsset* targetSkeleton = EntitySkeletonGet(registry, assets, entity, skeletonSlot);
+
+	BoneDragPayload boneSource;
+	Rune::EntityId sourceEntity = Rune::InvalidEntityId;
+	Rune::PhysicsBodyRef colliderRef;
+	ConstraintDragPayload constraint;
+	if (BonePayloadGet(payload, boneSource))
+	{
+		const BoneDragInfo sourceBone{ boneSource.Entity, boneSource.SkeletonSlot, boneSource.BoneIndex };
+		const bool sameEntitySkeleton = sourceBone.Entity == entity &&
+			sourceBone.SkeletonSlot == skeletonSlot;
+		const bool constraintModifier = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt;
+
+		// Reparenting is a pure skeleton hierarchy operation and must not depend
+		// on the entity's physics body state. Ctrl/Alt always forces constraint
+		// creation; bone drops across entities/skeletons are constraints because
+		// there is no shared hierarchy to reparent within.
+		if (!constraintModifier && sameEntitySkeleton && targetSkeleton &&
+			CanReparentBone(*targetSkeleton, sourceBone.BoneIndex, jointIndex))
+		{
+			DrawDropHighlight(IM_COL32(80, 220, 120, 255));
+			if (ImGui::AcceptDragDropPayload(BoneDragPayloadType))
+			{
+				m_PendingBoneSource = sourceBone;
+				m_PendingBoneTarget = targetBone;
+				m_PendingBoneReparent = true;
+			}
+		}
+		else if ((constraintModifier || !sameEntitySkeleton) &&
+			!(sameEntitySkeleton && sourceBone.BoneIndex == jointIndex))
+		{
+			Rune::PhysicsBodyRef resolvedTarget;
+			bool needsTargetCollider = false;
+			Rune::PhysicsBodyRef resolvedSource;
+			bool needsSourceCollider = false;
+			if (ResolveBoneBodyRef(targetBone, resolvedTarget, needsTargetCollider) &&
+				ResolveBoneBodyRef(sourceBone, resolvedSource, needsSourceCollider) &&
+				!(!needsSourceCollider && !needsTargetCollider &&
+					BodyRefsEqual(resolvedSource, resolvedTarget)))
+			{
+				DrawDropHighlight(IM_COL32(255, 150, 60, 255));
+				if (ImGui::AcceptDragDropPayload(BoneDragPayloadType))
+				{
+					CreateConstraintBetweenBodies(entity, { sourceBone.Entity, -1 },
+						{ entity, -1 }, &sourceBone, &targetBone);
+				}
+			}
+		}
+	}
+	else
+	{
+		Rune::PhysicsBodyRef resolvedTarget;
+		bool needsTargetCollider = false;
+		const bool targetValid = ResolveBoneBodyRef(targetBone, resolvedTarget, needsTargetCollider);
+		if (targetValid && EntityPayloadGet(payload, sourceEntity))
+		{
+			const Rune::PhysicsBodyRef sourceRef{ sourceEntity, -1 };
+			if (PhysicsBodyRefUsableGet(registry, sourceRef))
+			{
+				DrawDropHighlight();
+				if (ImGui::AcceptDragDropPayload(EntityDragPayload))
+					CreateConstraintBetweenBodies(entity, sourceRef, { entity, -1 }, nullptr, &targetBone);
+			}
+		}
+		else if (targetValid && ColliderPayloadGet(payload, registry, colliderRef))
+		{
+			const bool sameRef = !needsTargetCollider && BodyRefsEqual(colliderRef, resolvedTarget);
+			if (!sameRef && PhysicsBodyRefUsableGet(registry, colliderRef))
+			{
+				DrawDropHighlight();
+				if (ImGui::AcceptDragDropPayload(ColliderDragPayloadType))
+					CreateConstraintBetweenBodies(entity, colliderRef, { entity, -1 }, nullptr, &targetBone);
+			}
+		}
+		else if (targetValid && ConstraintPayloadGet(payload, constraint))
+		{
+			const auto* ownerBody = registry.TryGet<Rune::RigidBodyComponent>(constraint.Owner);
+			if (ownerBody && constraint.ConstraintIndex < static_cast<int>(ownerBody->Constraints.size()))
+			{
+				DrawDropHighlight();
+				if (ImGui::AcceptDragDropPayload(ConstraintDragPayloadType))
+				{
+					SetConstraintEndpoint(constraint.Owner, constraint.ConstraintIndex, false,
+						{ entity, -1 }, &targetBone);
+				}
+			}
+		}
+	}
+	ImGui::EndDragDropTarget();
+}
+
+void ClientLayer::AcceptConstraintGroupDrop(Rune::EntityId entity)
+{
+	if (!ImGui::BeginDragDropTarget())
+		return;
+
+	auto& registry = m_Scene.RegistryGet();
+	const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+	const Rune::PhysicsBodyRef targetRef{ entity, -1 };
+	Rune::EntityId sourceEntity = Rune::InvalidEntityId;
+	Rune::PhysicsBodyRef sourceRef;
+	ConstraintDragPayload constraint;
+	BoneDragPayload boneSource;
+	if (EntityPayloadGet(payload, sourceEntity))
+	{
+		sourceRef = Rune::PhysicsBodyRef{ sourceEntity, -1 };
+		if (sourceEntity != entity && PhysicsBodyRefUsableGet(registry, sourceRef) &&
+			EntityBodyAvailableGet(registry, entity))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(EntityDragPayload))
+				CreateConstraintBetweenBodies(entity, sourceRef, targetRef);
+		}
+	}
+	else if (ColliderPayloadGet(payload, registry, sourceRef))
+	{
+		if (PhysicsBodyRefUsableGet(registry, sourceRef) && EntityBodyAvailableGet(registry, entity) &&
+			!BodyRefsEqual(sourceRef, targetRef))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(ColliderDragPayloadType))
+				CreateConstraintBetweenBodies(entity, sourceRef, targetRef);
+		}
+	}
+	else if (BonePayloadGet(payload, boneSource))
+	{
+		Rune::PhysicsBodyRef resolvedBone;
+		bool needsBoneCollider = false;
+		const BoneDragInfo sourceBone{ boneSource.Entity, boneSource.SkeletonSlot, boneSource.BoneIndex };
+		if (ResolveBoneBodyRef(sourceBone, resolvedBone, needsBoneCollider) &&
+			EntityBodyAvailableGet(registry, entity))
+		{
+			(void)needsBoneCollider;
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(BoneDragPayloadType))
+				CreateConstraintBetweenBodies(entity, { boneSource.Entity, -1 }, targetRef, &sourceBone, nullptr);
+		}
+	}
+	else if (ConstraintPayloadGet(payload, constraint) && constraint.Owner != entity)
+	{
+		const auto* sourceBody = registry.TryGet<Rune::RigidBodyComponent>(constraint.Owner);
+		if (sourceBody && constraint.ConstraintIndex < static_cast<int>(sourceBody->Constraints.size()))
+		{
+			DrawDropHighlight();
+			if (ImGui::AcceptDragDropPayload(ConstraintDragPayloadType))
+				MoveConstraintToEntity(constraint.Owner, constraint.ConstraintIndex, entity);
 		}
 	}
 	ImGui::EndDragDropTarget();
@@ -355,9 +742,9 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 	const auto* hierarchy = registry.TryGet<Rune::HierarchyComponent>(entity);
 	const bool hasChildren = hierarchy && !hierarchy->Children.empty();
 
-	const auto* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
-	const bool hasColliders = body && !body->Colliders.empty();
-	const bool hasConstraints = body && !body->Constraints.empty();
+	const auto* initialBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+	const bool hasColliders = initialBody && !initialBody->Colliders.empty();
+	const bool hasConstraints = initialBody && !initialBody->Constraints.empty();
 
 	std::vector<std::pair<int, Rune::AssetId>> skeletonSlots;
 	if (const auto* mesh = registry.TryGet<Rune::MeshComponent>(entity))
@@ -399,12 +786,24 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 	if (entity == m_SelectedEntity && m_PhysicsSelection == PhysicsSelection::None)
 		flags |= ImGuiTreeNodeFlags_Selected;
 
+	std::string entityLabel = name ? name->Name : "Entity";
+	if (const auto* scripts = registry.TryGet<Rune::ScriptComponent>(entity);
+		scripts && !scripts->Empty())
+	{
+		const std::size_t scriptCount = scripts->Scripts.size() + scripts->Behaviors.size();
+		entityLabel += "  [" + std::to_string(scriptCount) +
+			(scriptCount > 1 ? " scripts]" : " script]");
+	}
+
 	const bool open = ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<uintptr_t>(entity)), flags, "%s",
-		name ? name->Name.c_str() : "Entity");
+		entityLabel.c_str());
+	if (!m_IsPlaying)
+		ArmTreeDragWithModifiers();
 	if (!m_IsPlaying && ImGui::BeginDragDropSource())
 	{
 		ImGui::SetDragDropPayload(EntityDragPayload, &entity, sizeof(entity));
-		ImGui::TextUnformatted(name ? name->Name.c_str() : "Entity");
+		ImGui::Text("%s", name ? name->Name.c_str() : "Entity");
+		ImGui::TextDisabled("Drop on entity: reparent (Ctrl/Alt: constraint)\nDrop on a bone, collider or constraint endpoint to bind");
 		ImGui::EndDragDropSource();
 	}
 	if (!m_IsPlaying)
@@ -462,14 +861,29 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 
 		if (hasColliders)
 		{
-			const std::string label = "Colliders (" + std::to_string(body->Colliders.size()) + ")";
+			const auto* collidersBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+			const int colliderCount = collidersBody ? static_cast<int>(collidersBody->Colliders.size()) : 0;
+			const std::string label = "Colliders (" + std::to_string(colliderCount) + ")";
 			ImGui::PushID("colliders");
-			if (ImGui::TreeNodeEx("##colliders", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str()))
+			const bool collidersOpen = ImGui::TreeNodeEx("##colliders",
+				ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str());
+			if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+			{
+				SelectEntity(entity);
+				m_ContextEntity = entity;
+				m_OpenEntityContextMenu = true;
+			}
+			if (collidersOpen)
 			{
 				const auto& assets = Rune::Application::Get().AssetRegistryGet();
-				for (int colliderIndex = 0; colliderIndex < static_cast<int>(body->Colliders.size()); ++colliderIndex)
+				for (int colliderIndex = 0; colliderIndex < colliderCount; ++colliderIndex)
 				{
-					const Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(colliderIndex)];
+					const auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+					if (!currentBody || colliderIndex >= static_cast<int>(currentBody->Colliders.size()))
+						break;
+					// Copy the fields shown this frame: a drop target below may create a
+					// rigid body on another entity and reallocate the component pool.
+					const Rune::ColliderData collider = currentBody->Colliders[static_cast<std::size_t>(colliderIndex)];
 					std::string itemLabel = collider.Name + " (" + ColliderShapeName(collider.Shape);
 					if (collider.Target == Rune::ColliderTarget::Bone)
 					{
@@ -506,34 +920,12 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 					{
 						ColliderDragPayload payload{ entity, colliderIndex };
 						ImGui::SetDragDropPayload(ColliderDragPayloadType, &payload, sizeof(payload));
-						ImGui::TextUnformatted(itemLabel.c_str());
+						ImGui::Text("%s", itemLabel.c_str());
+						ImGui::TextDisabled("Drop on an entity, bone, collider or constraint endpoint");
 						ImGui::EndDragDropSource();
 					}
-					if (!m_IsPlaying && ImGui::BeginDragDropTarget())
-					{
-						const ImGuiPayload* payload = ImGui::GetDragDropPayload();
-						if (payload && payload->IsDataType(ColliderDragPayloadType) &&
-							payload->DataSize == sizeof(ColliderDragPayload))
-						{
-							const Rune::PhysicsBodyRef sourceRef = ColliderBodyRefGet(
-								registry, static_cast<const ColliderDragPayload*>(payload->Data)->Entity,
-								static_cast<const ColliderDragPayload*>(payload->Data)->ColliderIndex);
-							const Rune::PhysicsBodyRef targetRef = ColliderBodyRefGet(registry, entity, colliderIndex);
-							if (sourceRef.Entity != Rune::InvalidEntityId &&
-								(sourceRef.Entity != targetRef.Entity || sourceRef.Collider != targetRef.Collider))
-							{
-								DrawDropHighlight();
-								const ColliderDragPayload source = *static_cast<const ColliderDragPayload*>(payload->Data);
-								if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(ColliderDragPayloadType))
-								{
-									(void)accepted;
-									CreateConstraintBetweenBodies(entity,
-										ColliderBodyRefGet(registry, source.Entity, source.ColliderIndex), targetRef);
-								}
-							}
-						}
-						ImGui::EndDragDropTarget();
-					}
+					if (!m_IsPlaying)
+						AcceptBodyRefDrop(entity, ColliderBodyRefGet(registry, entity, colliderIndex));
 					if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 						SelectCollider(entity, colliderIndex);
 					ImGui::PopID();
@@ -543,26 +935,55 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 			ImGui::PopID();
 		}
 
-		if (hasConstraints)
+		const auto* constraintsBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		const int constraintCount = constraintsBody ? static_cast<int>(constraintsBody->Constraints.size()) : 0;
+		if (constraintCount > 0)
 		{
-			const std::string label = "Constraints (" + std::to_string(body->Constraints.size()) + ")";
+			const std::string label = "Constraints (" + std::to_string(constraintCount) + ")";
 			ImGui::PushID("constraints");
-			if (ImGui::TreeNodeEx("##constraints", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str()))
+			const bool constraintsOpen = ImGui::TreeNodeEx("##constraints",
+				ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str());
+			if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
 			{
-				for (int constraintIndex = 0; constraintIndex < static_cast<int>(body->Constraints.size()); ++constraintIndex)
+				SelectEntity(entity);
+				m_ContextEntity = entity;
+				m_OpenEntityContextMenu = true;
+			}
+			if (!m_IsPlaying)
+				AcceptConstraintGroupDrop(entity);
+			if (constraintsOpen)
+			{
+				const auto& assets = Rune::Application::Get().AssetRegistryGet();
+				for (int constraintIndex = 0; constraintIndex < constraintCount; ++constraintIndex)
 				{
-					const Rune::PhysicsConstraint& constraint = body->Constraints[static_cast<std::size_t>(constraintIndex)];
+					const auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+					if (!currentBody || constraintIndex >= static_cast<int>(currentBody->Constraints.size()))
+						break;
+					// Copy for display: endpoint drops may create rigid bodies on other
+					// entities and reallocate the component pool.
+					const Rune::PhysicsConstraint constraint =
+						currentBody->Constraints[static_cast<std::size_t>(constraintIndex)];
 					const std::string itemLabel = constraint.Name + " (" + ConstraintTypeName(constraint.Type) + ")";
 					const bool isSelected = m_SelectedEntity == entity &&
 						m_PhysicsSelection == PhysicsSelection::Constraint &&
 						m_SelectedConstraintIndex == constraintIndex;
-					ImGuiTreeNodeFlags itemFlags = ImGuiTreeNodeFlags_Leaf |
-						ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+					ImGuiTreeNodeFlags itemFlags = ImGuiTreeNodeFlags_OpenOnArrow |
+						ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
 					if (isSelected)
 						itemFlags |= ImGuiTreeNodeFlags_Selected;
 
 					ImGui::PushID(constraintIndex);
-					ImGui::TreeNodeEx("##constraint", itemFlags, "%s", itemLabel.c_str());
+					const bool constraintOpen = ImGui::TreeNodeEx("##constraint", itemFlags, "%s", itemLabel.c_str());
+					if (!m_IsPlaying && ImGui::BeginDragDropSource())
+					{
+						ConstraintDragPayload payload{ entity, constraintIndex };
+						ImGui::SetDragDropPayload(ConstraintDragPayloadType, &payload, sizeof(payload));
+						ImGui::Text("%s", itemLabel.c_str());
+						ImGui::TextDisabled("Drop on an entity to move; on a bone, collider or endpoint to bind");
+						ImGui::EndDragDropSource();
+					}
+					if (!m_IsPlaying)
+						AcceptBodyRefDrop(entity, {}, constraintIndex, false);
 					if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
 					{
 						SelectConstraint(entity, constraintIndex);
@@ -572,6 +993,24 @@ void ClientLayer::RenderEntityNode(Rune::EntityId entity)
 					}
 					if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 						SelectConstraint(entity, constraintIndex);
+					if (constraintOpen)
+					{
+						ImGuiTreeNodeFlags endpointFlags = ImGuiTreeNodeFlags_Leaf |
+							ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+						ImGui::PushID("bodyA");
+						ImGui::TreeNodeEx("##endpoint", endpointFlags, "Body A: %s",
+							PhysicsBodyRefLabelGet(registry, assets, constraint.BodyA).c_str());
+						if (!m_IsPlaying)
+							AcceptBodyRefDrop(entity, {}, constraintIndex, true);
+						ImGui::PopID();
+						ImGui::PushID("bodyB");
+						ImGui::TreeNodeEx("##endpoint", endpointFlags, "Body B: %s",
+							PhysicsBodyRefLabelGet(registry, assets, constraint.BodyB).c_str());
+						if (!m_IsPlaying)
+							AcceptBodyRefDrop(entity, {}, constraintIndex, false);
+						ImGui::PopID();
+						ImGui::TreePop();
+					}
 					ImGui::PopID();
 				}
 				ImGui::TreePop();
@@ -600,45 +1039,7 @@ void ClientLayer::RenderColliderContextMenu()
 	}
 
 	if (ImGui::MenuItem("Delete Collider"))
-	{
-		const Rune::EntityId entity = m_ContextColliderEntity;
-		const int colliderIndex = m_ContextColliderIndex;
-		m_History.Begin(m_Scene, m_SelectedEntity);
-
-		// Constraints referencing the removed bone collider cannot survive;
-		// constraints referencing later colliders shift down with the vector.
-		registry.EachEntity([&](Rune::EntityId owner) {
-			auto* ownerBody = registry.TryGet<Rune::RigidBodyComponent>(owner);
-			if (!ownerBody)
-				return;
-			auto& constraints = ownerBody->Constraints;
-			for (int index = static_cast<int>(constraints.size()) - 1; index >= 0; --index)
-			{
-				Rune::PhysicsConstraint& constraint = constraints[static_cast<std::size_t>(index)];
-				bool remove = false;
-				auto updateRef = [&](Rune::PhysicsBodyRef& ref) {
-					if (ref.Entity != entity || ref.Collider < 0)
-						return;
-					if (ref.Collider == colliderIndex)
-						remove = true;
-					else if (ref.Collider > colliderIndex)
-						--ref.Collider;
-				};
-				updateRef(constraint.BodyA);
-				updateRef(constraint.BodyB);
-				if (remove)
-					constraints.erase(constraints.begin() + index);
-			}
-		});
-
-		body->Colliders.erase(body->Colliders.begin() + colliderIndex);
-		SelectEntity(entity);
-		m_PhysicsRebuildPending = false;
-		if (m_PhysicsWorld)
-			m_PhysicsWorld->Rebuild(m_Scene);
-		m_History.Commit(m_Scene, m_SelectedEntity);
-		RUNE_INFO("Deleted collider from entity {}", static_cast<unsigned long long>(entity));
-	}
+		RemoveColliderFromEntity(m_ContextColliderEntity, m_ContextColliderIndex);
 }
 
 void ClientLayer::RenderConstraintContextMenu()
@@ -658,18 +1059,7 @@ void ClientLayer::RenderConstraintContextMenu()
 	}
 
 	if (ImGui::MenuItem("Delete Constraint"))
-	{
-		const Rune::EntityId entity = m_ContextConstraintEntity;
-		const int constraintIndex = m_ContextConstraintIndex;
-		m_History.Begin(m_Scene, m_SelectedEntity);
-		body->Constraints.erase(body->Constraints.begin() + constraintIndex);
-		SelectEntity(entity);
-		m_PhysicsRebuildPending = false;
-		if (m_PhysicsWorld)
-			m_PhysicsWorld->Rebuild(m_Scene);
-		m_History.Commit(m_Scene, m_SelectedEntity);
-		RUNE_INFO("Deleted constraint from entity {}", static_cast<unsigned long long>(entity));
-	}
+		RemoveConstraintFromEntity(m_ContextConstraintEntity, m_ContextConstraintIndex);
 }
 
 void ClientLayer::RenderEntityContextMenu()
@@ -682,6 +1072,9 @@ void ClientLayer::RenderEntityContextMenu()
 	}
 
 	const Rune::EntityId entity = m_ContextEntity;
+	int removeConstraint = -1;
+	int removeCollider = -1;
+
 	if (ImGui::BeginMenu("Add Constraint"))
 	{
 		static constexpr std::pair<const char*, Rune::ConstraintType> constraintTypes[] = {
@@ -697,6 +1090,28 @@ void ClientLayer::RenderEntityContextMenu()
 				AddConstraintToEntity(entity, type);
 		}
 		ImGui::EndMenu();
+	}
+
+	{
+		const auto* bodyForMenu = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		const bool hasConstraints = bodyForMenu && !bodyForMenu->Constraints.empty();
+		if (ImGui::BeginMenu("Remove Constraint", hasConstraints))
+		{
+			if (const auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity))
+			{
+				const int count = static_cast<int>(currentBody->Constraints.size());
+				for (int index = 0; index < count; ++index)
+				{
+					const Rune::PhysicsConstraint& constraint = currentBody->Constraints[static_cast<std::size_t>(index)];
+					std::string label = "[" + std::to_string(index + 1) + "] " + constraint.Name +
+						" (" + ConstraintTypeName(constraint.Type) + ")";
+					label += "##removeConstraint" + std::to_string(index);
+					if (ImGui::MenuItem(label.c_str()))
+						removeConstraint = index;
+				}
+			}
+			ImGui::EndMenu();
+		}
 	}
 
 	if (ImGui::BeginMenu("Add Mesh"))
@@ -727,6 +1142,29 @@ void ClientLayer::RenderEntityContextMenu()
 		ImGui::EndMenu();
 	}
 
+	{
+		const auto* bodyForMenu = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		const bool hasColliders = bodyForMenu && !bodyForMenu->Colliders.empty();
+		if (ImGui::BeginMenu("Remove Collider", hasColliders))
+		{
+			if (const auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity))
+			{
+				const int count = static_cast<int>(currentBody->Colliders.size());
+				for (int index = 0; index < count; ++index)
+				{
+					const Rune::ColliderData& collider = currentBody->Colliders[static_cast<std::size_t>(index)];
+					std::string label = "[" + std::to_string(index + 1) + "] " + collider.Name +
+						" (" + ColliderShapeName(collider.Shape) + ", " +
+						(collider.Target == Rune::ColliderTarget::Bone ? "Bone" : "Entity") + ")";
+					label += "##removeCollider" + std::to_string(index);
+					if (ImGui::MenuItem(label.c_str()))
+						removeCollider = index;
+				}
+			}
+			ImGui::EndMenu();
+		}
+	}
+
 	if (ImGui::BeginMenu("Add Light"))
 	{
 		if (ImGui::MenuItem("Directional Light"))
@@ -751,12 +1189,85 @@ void ClientLayer::RenderEntityContextMenu()
 		ImGui::EndMenu();
 	}
 
+	if (ImGui::BeginMenu("Add Script"))
+	{
+		const auto& assets = Rune::Application::Get().AssetRegistryGet();
+		bool anyScript = false;
+		for (const Rune::ScriptAsset& script : assets.ScriptsGet())
+		{
+			if (!script.Alive)
+				continue;
+			anyScript = true;
+			const std::string label = script.Name +
+				(script.Kind == Rune::ScriptKind::NodeGraph ? " [Graph]" : " [Lua]") +
+				"##addScript" + std::to_string(script.Id);
+			if (ImGui::MenuItem(label.c_str()))
+				AttachScriptToEntity(entity, script.Id);
+		}
+		if (anyScript)
+			ImGui::Separator();
+		if (ImGui::MenuItem("New Lua Script"))
+			CreateLuaScriptForEntity(entity);
+		if (ImGui::MenuItem("New Node Graph"))
+			CreateNodeGraphForEntity(entity);
+
+		const std::vector<std::string> behaviors = m_GameplayModule.BehaviorNamesGet();
+		ImGui::Separator();
+		if (behaviors.empty())
+		{
+			ImGui::MenuItem(m_GameplayModule.IsLoaded() ? "Native Behaviors (none)" : "Native Behaviors (no gameplay module)",
+				nullptr, false, false);
+		}
+		else if (ImGui::BeginMenu("Native Behaviors (C++)"))
+		{
+			const Rune::ScriptComponent* current = registry.TryGet<Rune::ScriptComponent>(entity);
+			for (const std::string& behavior : behaviors)
+			{
+				const bool attached = current && std::find(current->Behaviors.begin(), current->Behaviors.end(), behavior) != current->Behaviors.end();
+				const std::string label = behavior + "##addBehavior" + behavior;
+				if (ImGui::MenuItem(label.c_str(), nullptr, attached) && !attached)
+					AttachBehaviorToEntity(entity, behavior);
+			}
+			ImGui::EndMenu();
+		}
+		ImGui::EndMenu();
+	}
+
+	if (const auto* scriptComponent = registry.TryGet<Rune::ScriptComponent>(entity);
+		scriptComponent && !scriptComponent->Empty() && ImGui::BeginMenu("Remove Script"))
+	{
+		const auto& assets = Rune::Application::Get().AssetRegistryGet();
+		const std::vector<Rune::AssetId> attached = scriptComponent->Scripts;
+		for (const Rune::AssetId scriptId : attached)
+		{
+			const Rune::ScriptAsset* script = assets.ScriptTryGet(scriptId);
+			const std::string label = (script ? script->Name : "Missing Script #" + std::to_string(scriptId)) +
+				(script && script->Kind == Rune::ScriptKind::NodeGraph ? " [Graph]" : " [Lua]") +
+				"##removeScript" + std::to_string(scriptId);
+			if (ImGui::MenuItem(label.c_str()))
+				DetachScriptFromEntity(entity, scriptId);
+		}
+		const std::vector<std::string> attachedBehaviors = scriptComponent->Behaviors;
+		for (const std::string& behavior : attachedBehaviors)
+		{
+			const std::string label = behavior + " [C++]##removeBehavior" + behavior;
+			if (ImGui::MenuItem(label.c_str()))
+				DetachBehaviorFromEntity(entity, behavior);
+		}
+		ImGui::EndMenu();
+	}
+
 	ImGui::Separator();
 	if (ImGui::MenuItem("Delete"))
 	{
 		SelectEntity(entity);
 		DeleteSelectedEntity();
 	}
+
+	if (removeConstraint >= 0)
+		RemoveConstraintFromEntity(entity, removeConstraint);
+	if (removeCollider >= 0)
+		RemoveColliderFromEntity(entity, removeCollider);
 }
 
 void ClientLayer::SetEntityMesh(Rune::EntityId entity, Rune::AssetId modelId)

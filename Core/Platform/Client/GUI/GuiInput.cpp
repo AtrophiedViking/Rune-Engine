@@ -5,27 +5,31 @@ namespace Rune
 	GuiInputFrame GuiInput::UpdateShortcuts(const ImGuiIO& io, bool shortcutsAllowed)
 	{
 		GuiInputFrame frame;
-		if (io.WantTextInput)
-			return frame;
-
-		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+		// While a text field is focused (for example the script editor), Escape and
+		// Ctrl+Z/Y belong to the field, but project save/open shortcuts still apply.
+		const bool textInput = io.WantTextInput;
+		if (!textInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 			frame.EscapePressed = true;
 
 		if (!shortcutsAllowed || !io.KeyCtrl)
 			return frame;
 
-		if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+		if (!textInput)
 		{
-			if (io.KeyShift)
+			if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+			{
+				if (io.KeyShift)
+					frame.RedoPressed = true;
+				else
+					frame.UndoPressed = true;
+			}
+			else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+			{
 				frame.RedoPressed = true;
-			else
-				frame.UndoPressed = true;
+			}
 		}
-		else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
-		{
-			frame.RedoPressed = true;
-		}
-		else if (ImGui::IsKeyPressed(ImGuiKey_S, false))
+
+		if (ImGui::IsKeyPressed(ImGuiKey_S, false))
 		{
 			if (io.KeyShift)
 				frame.SaveAsPressed = true;

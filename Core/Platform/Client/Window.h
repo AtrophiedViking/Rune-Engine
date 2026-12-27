@@ -1,7 +1,10 @@
 #pragma once
 
 #ifdef PLATFORM_WINDOWS
-#include <Windows.h>
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
+	#include <Windows.h>
 #endif
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>

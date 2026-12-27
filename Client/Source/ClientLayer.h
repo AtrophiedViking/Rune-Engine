@@ -16,6 +16,10 @@
 #include "GUI/GuiInput.h"
 #include "Panels/AssetDrawerPanel.h"
 #include "Panels/ConsolePanel.h"
+#include "Panels/NodeEditorPanel.h"
+#include "Panels/ScriptEditorPanel.h"
+#include "Scripting/GameplayModule.h"
+#include "Scripting/LuaScriptRuntime.h"
 
 namespace Rune
 {
@@ -26,7 +30,7 @@ namespace Rune
 class ClientLayer : public Rune::Layer
 {
 public:
-	ClientLayer();
+	ClientLayer(const std::filesystem::path& projectDirectory);
 	~ClientLayer() override;
 
 	void OnUpdate(float ts) override;
@@ -99,6 +103,7 @@ private:
 	void RenameLayout(size_t layoutIndex, const std::string& name);
 	void DeleteLayout(size_t layoutIndex);
 	void CreateDefaultScene();
+	bool LoadProjectFromDirectory(const std::filesystem::path& projectDirectory, std::string& error);
 	Rune::EntityId AddModelToScene(Rune::AssetId modelId, const std::string& name);
 	void SelectFirstEntity();
 	void RenderMenuBar();
@@ -113,11 +118,25 @@ private:
 	void RenderEntityContextMenu();
 	void RenderColliderContextMenu();
 	void RenderConstraintContextMenu();
+	void AttachScriptToEntity(Rune::EntityId entity, Rune::AssetId scriptId);
+	void DetachScriptFromEntity(Rune::EntityId entity, Rune::AssetId scriptId);
+	Rune::AssetId CreateLuaScriptForEntity(Rune::EntityId entity);
+	Rune::AssetId CreateNodeGraphForEntity(Rune::EntityId entity);
+	void AttachBehaviorToEntity(Rune::EntityId entity, const std::string& behavior);
+	void DetachBehaviorFromEntity(Rune::EntityId entity, const std::string& behavior);
+	void SelectScript(Rune::AssetId scriptId);
+	void OpenGameplaySource();
 	void AcceptEntityDrop(Rune::EntityId parent);
+	void AcceptBodyRefDrop(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& targetRef,
+		int existingConstraintIndex = -1, bool existingBodyA = false);
+	void AcceptBoneDrop(Rune::EntityId entity, int skeletonSlot, int jointIndex);
+	void AcceptConstraintGroupDrop(Rune::EntityId entity);
 	void ReparentEntity(Rune::EntityId child, Rune::EntityId parent);
 	void SetEntityMesh(Rune::EntityId entity, Rune::AssetId modelId);
 	void AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType shape, Rune::ColliderTarget target = Rune::ColliderTarget::Entity);
 	void AddConstraintToEntity(Rune::EntityId entity, Rune::ConstraintType type);
+	void RemoveColliderFromEntity(Rune::EntityId entity, int colliderIndex, bool recordHistory = true);
+	void RemoveConstraintFromEntity(Rune::EntityId entity, int constraintIndex, bool recordHistory = true);
 	void RenderViewport();
 	void RenderViewportToolbar();
 	void FrameSelectedInViewport();
@@ -136,7 +155,13 @@ private:
 	void SelectConstraint(Rune::EntityId entity, int constraintIndex);
 	void SelectBone(Rune::EntityId entity, int skeletonSlot, int boneIndex);
 	void ValidatePhysicsSelection();
-	void CreateConstraintBetweenBodies(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& bodyA, const Rune::PhysicsBodyRef& bodyB);
+	bool ResolveBoneBodyRef(const BoneDragInfo& bone, Rune::PhysicsBodyRef& resolved, bool& needsCollider) const;
+	Rune::PhysicsBodyRef EnsureBoneCollider(const BoneDragInfo& bone);
+	bool CreateConstraintBetweenBodies(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& bodyA, const Rune::PhysicsBodyRef& bodyB,
+		const BoneDragInfo* boneA = nullptr, const BoneDragInfo* boneB = nullptr);
+	bool SetConstraintEndpoint(Rune::EntityId ownerEntity, int constraintIndex, bool bodyA, const Rune::PhysicsBodyRef& endpoint,
+		const BoneDragInfo* endpointBone = nullptr);
+	bool MoveConstraintToEntity(Rune::EntityId ownerEntity, int constraintIndex, Rune::EntityId targetEntity);
 	void ReparentBone(Rune::EntityId entity, int skeletonSlot, int boneIndex, int newParentBoneIndex);
 	void RenderPhysicsPanel();
 	void TrackEditHistory(const Rune::SceneSnapshot& beforeFrame, bool& active);
@@ -150,6 +175,14 @@ private:
 	Rune::GuiInput m_GuiInput;
 	Rune::ConsolePanel m_ConsolePanel;
 	Rune::AssetDrawerPanel m_AssetDrawer;
+	Rune::ScriptEditorPanel m_ScriptEditorPanel;
+	Rune::NodeEditorPanel m_NodeEditorPanel;
+	Rune::LuaScriptRuntime m_LuaRuntime;
+	Rune::GameplayModule m_GameplayModule;
+	Rune::AssetId m_SelectedScript = Rune::INVALID_ASSET_ID;
+	bool m_FocusScriptEditorRequested = false;
+	bool m_FocusNodeEditorRequested = false;
+	float m_GameplayReloadPollDelay = 0.0f;
 	Rune::SceneSnapshot m_PlaySnapshot;
 	Rune::EntityId m_SelectedEntity = Rune::InvalidEntityId;
 	Rune::EntityId m_SelectedMaterialEntity = Rune::InvalidEntityId;
@@ -172,7 +205,6 @@ private:
 	BoneDragInfo m_PendingBoneTarget;
 	BoneDragInfo m_ExpandBone;
 	bool m_PendingBoneReparent = false;
-	Rune::AssetId m_ModelAsset = Rune::INVALID_ASSET_ID;
 	std::unique_ptr<Rune::ViewportRenderer> m_ViewportRenderer;
 	std::unique_ptr<Rune::PhysicsWorld> m_PhysicsWorld;
 	VkDescriptorSet m_ViewportTexture = VK_NULL_HANDLE;
@@ -189,6 +221,8 @@ private:
 	bool m_ShowSceneGraph = true;
 	bool m_ShowConsole = true;
 	bool m_ShowAssetDrawer = true;
+	bool m_ShowScriptEditor = true;
+	bool m_ShowNodeEditor = true;
 	bool m_ShowPhysicsPanel = false;
 	bool m_ShowThemeCustomize = false;
 	bool m_ShowGizmo = true;
@@ -205,7 +239,6 @@ private:
 	bool m_GizmoDragging = false;
 	bool m_InspectorEditActive = false;
 	bool m_FocusViewportRequested = false;
-	bool m_MeshLoadPending = false;
 	Rune::EditorHistory m_History;
 	float m_Time = 0.0f;
 };

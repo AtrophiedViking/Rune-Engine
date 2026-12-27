@@ -23,6 +23,8 @@ namespace Rune
 			std::optional<LightComponent> Light;
 			std::optional<MeshComponent> Mesh;
 			std::optional<AnimationComponent> Animation;
+			std::vector<AssetId> Scripts;
+			std::vector<std::string> Behaviors;
 			std::optional<RigidBodyComponent> Physics;
 		};
 	}
@@ -189,6 +191,16 @@ namespace Rune
 				out << "animation " << entity << ' ' << animation->Animation << ' '
 					<< animation->Time << ' ' << animation->Speed << ' '
 					<< (animation->Loop ? 1 : 0) << ' ' << (animation->Playing ? 1 : 0) << '\n';
+			}
+			if (const auto* scripts = m_Registry.TryGet<ScriptComponent>(entity))
+			{
+				for (const AssetId scriptId : scripts->Scripts)
+				{
+					if (scriptId != INVALID_ASSET_ID)
+						out << "script " << entity << ' ' << scriptId << '\n';
+				}
+				for (const std::string& behavior : scripts->Behaviors)
+					out << "behavior " << entity << ' ' << std::quoted(behavior) << '\n';
 			}
 			if (const auto* body = m_Registry.TryGet<RigidBodyComponent>(entity))
 			{
@@ -492,6 +504,29 @@ namespace Rune
 				animation.Playing = playing != 0;
 				entities[it->second].Animation = animation;
 			}
+			else if (token == "script")
+			{
+				EntityId savedId = InvalidEntityId;
+				AssetId scriptId = INVALID_ASSET_ID;
+				if (!(stream >> savedId >> scriptId))
+					return false;
+				auto it = indexById.find(savedId);
+				if (it == indexById.end())
+					return false;
+				entities[it->second].Scripts.push_back(scriptId);
+			}
+			else if (token == "behavior")
+			{
+				EntityId savedId = InvalidEntityId;
+				std::string name;
+				if (!(stream >> savedId >> std::quoted(name)))
+					return false;
+				auto it = indexById.find(savedId);
+				if (it == indexById.end())
+					return false;
+				if (!name.empty())
+					entities[it->second].Behaviors.push_back(std::move(name));
+			}
 			else if (token == "rigidbody")
 			{
 				EntityId savedId = InvalidEntityId;
@@ -664,6 +699,13 @@ namespace Rune
 				registry.Emplace<MeshComponent>(newId, *entity.Mesh);
 			if (entity.Animation)
 				registry.Emplace<AnimationComponent>(newId, *entity.Animation);
+			if (!entity.Scripts.empty() || !entity.Behaviors.empty())
+			{
+				ScriptComponent component;
+				component.Scripts = entity.Scripts;
+				component.Behaviors = entity.Behaviors;
+				registry.Emplace<ScriptComponent>(newId, std::move(component));
+			}
 			if (entity.Physics)
 				registry.Emplace<RigidBodyComponent>(newId, *entity.Physics);
 		}

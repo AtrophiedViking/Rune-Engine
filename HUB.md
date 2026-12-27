@@ -1,146 +1,233 @@
-# Rune Engine - Developer Hub
+# Rune Engine — Developer Hub
 
-This is your central command center for the Rune Engine project. Everything you need to build, test, document, and understand the codebase lives here or is linked from here.
-
----
+Central entry point for building, understanding and extending Rune Engine. Every guide linked here is intended to match the checked-in implementation; update the relevant guide when behavior changes.
 
 ## Quick Start
 
-### Windows (Visual Studio 2022)
+### Windows (Visual Studio / MSVC)
 
 ```powershell
-# Generate solution file
-premake5 vs2022 --file=Build-Basic-Application.lua
+# From the repository root. The workspace uses the MSVC v145 toolset.
+git submodule update --init --recursive
 
-# Open Basic-Application.sln in Visual Studio and build
-# Or use MSBuild from command line:
+Vendor\Binaries\Premake\Windows\premake5.exe vs2022 --file=Build-Basic-Application.lua
 msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
 
-# Run the launcher
+# Launcher / editor / player entry point
 .\Binaries\windows-x86_64\Debug\Client\Client.exe
+
+# Optional: start directly in the standalone player for a project
+.\Binaries\windows-x86_64\Debug\Client\Client.exe --project C:\path\to\MyProject
 ```
 
-### Linux (GNU Make)
+Visual Studio generation requires the **Vulkan SDK** (`VULKAN_SDK` set) and a Visual Studio installation providing the C++ desktop workload and the toolset configured in `Build-Basic-Application.lua`.
+
+### Linux (GNU Make, clang or gcc)
 
 ```bash
-# Generate makefiles
-premake5 gmake2 --file=Build-Basic-Application.lua
+# Debian/Ubuntu dependencies
+sudo apt-get install -y clang g++ make libx11-dev libxrandr-dev libxinerama-dev \
+  libxcursor-dev libxi-dev libxext-dev libvulkan-dev vulkan-tools zenity
 
-# Build
-cd build/gmake2
-make CONFIG=Debug
+git submodule update --init --recursive
+chmod +x Vendor/Binaries/Premake/Linux/premake5   # if the checkout dropped its execute bit
+Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Application.lua gmake2
+
+# Build engine, editor and player into Binaries/linux-x86_64/Debug
+make -C build/gmake2 config=debug
 
 # Run
-./Binaries/linux-x64/Debug/Client
+./Binaries/linux-x86_64/Debug/Client/Client
 ```
 
----
+The Linux folder picker tries GTK 3 (`GtkFileChooserNative`) first via runtime `dlopen`, then falls back to `zenity`, `kdialog` or `yad`. Install `libgtk-3-0` or at least one helper to ensure a picker backend is available. A Vulkan driver/ICD is required at runtime.
+
+### First Editor Session
+
+1. Start `Client.exe`. The **Rune Engine Launcher** opens.
+2. Create a project under a name and location (default location: `~/RuneProjects`), or open an existing folder containing `project.rune`.
+3. The editor opens with the starter scene. Add models from the **Asset Drawer**, select entities in the **Scene Graph**, and edit them in the **Inspector**.
+4. To add C++ gameplay, open **Script Editor**, switch to **C++ Gameplay**, edit `Source/Gameplay.cpp`, and press **Build Gameplay**. The module is written to `<project>/Build/` and hot-reloaded by the editor.
+5. Press **Play** in the viewport to run physics, animations, Lua/graph scripts and native behaviors; **Stop** restores the pre-play scene snapshot.
 
 ## Project Overview
 
-**Rune Engine** is a Vulkan-based game engine with P2P networking, designed for:
-- Game development
-- Animation tools
-- Simulation systems
+Rune Engine is a Vulkan game engine and editor designed for games, animation tools and simulations. It compiles the engine into a shared library and keeps user projects as self-contained folders outside the engine repository.
 
-### Architecture at a Glance
+```text
+Rune-Engine/
+  Core/                shared engine library: Core.dll / Core.lib (Windows), libCore.so (Linux)
+    Source/            cross-platform core: Application, Window, Layer, events, logging, platform helpers
+    Platform/Client/   client systems: renderer, ECS/scene, assets, physics, animation, GUI, scripting
+    Platform/Server/   reserved headless-server code
+  Client/              launcher, editor and player executable (links Core)
+  Server/              headless server target (currently a stub)
+  Shaders/             GLSL sources and precompiled .spv modules
+  Vendor/              bundled third-party libraries
+  docs/                design docs, subsystem guides and Doxygen config
+```
 
 | Component | Location | Purpose |
 |-----------|----------|---------|
-| `Core/` | Shared foundation | Application, Layer, Event, Logger |
-| `Core/Platform/Client/` | Client-only | Vulkan renderer, ECS, Assets, GUI, Window |
-| `Core/Platform/Server/` | Server-only | Headless server stub (P2P) |
-| `Client/` | Launcher app | Entry point, UI layers |
-| `Shaders/` | GPU code | GLSL sources + compiled .spv |
+| Core | `Core/` | Shared engine library: application/window/layer, Vulkan renderer, ECS/scene, assets, physics, scripting, GUI |
+| Client | `Client/` | Single launcher/editor/player executable linking Core |
+| Server | `Server/` + `Core/Platform/Server/` | Headless target placeholder; not yet implemented |
+| Shaders | `Shaders/` | GLSL shader sources plus checked-in compiled `.spv` binaries copied beside `Client` |
+| BuildScripts | `BuildScripts/` | Premake setup scripts, Linux setup, MSVC export generation |
 
----
+The engine is compiled once into a shared library under `Binaries/<platform>/<Config>/Core/`. `Client` links the engine import library and receives `Core.dll` next to the executable; on Linux it links `libCore.so`. Windows export tables are generated pre-link by `BuildScripts/Generate-MsvcExports.ps1` and include engine `Rune` APIs plus bundled ImGui, ImGuizmo, TextEditor, GLFW, Jolt and Lua symbols.
 
 ## Build Commands
 
-### Windows (Visual Studio 2022)
+### Application Workspace
 
 ```powershell
-# Generate solution
-premake5 vs2022 --file=Build-Basic-Application.lua
-
-# Build in VS or use MSBuild:
+# Windows (from repo root)
+Vendor\Binaries\Premake\Windows\premake5.exe vs2022 --file=Build-Basic-Application.lua
 msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
 ```
 
-### Linux (GNU Make)
-
 ```bash
-# Generate makefiles
-premake5 gmake2 --file=Build-Basic-Application.lua
-
-# Build
-make -C build/gmake2 CONFIG=Debug
+# Linux (from repo root)
+Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Application.lua gmake2
+make -C build/gmake2 config=debug
 ```
 
----
+Configurations are `Debug`, `Release` and `Dist`. Outputs go to `Binaries/<system>-x86_64/<Config>/`; shader `.spv` files are copied into `<Config>/Client/Shaders/`. Generated solutions, Makefiles, object files and binaries are gitignored.
 
-## Design Documents
+### Server Workspace
+
+```powershell
+Vendor\Binaries\Premake\Windows\premake5.exe vs2022 --file=Build-Basic-Server.lua
+```
+
+```bash
+Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Server.lua gmake2
+# Makefiles are generated under build/gmake2-server
+```
+
+The server workspace builds `Core-Headless` (static library) plus `Server`, but the server source is a placeholder; see [NETWORKING.md](docs/design/NETWORKING.md).
+
+### Project Gameplay Module
+
+Native C++ gameplay is project-scoped. Project source lives under `<project>/Source/`; `Script Editor > C++ Gameplay > Build Gameplay` compiles all `.cpp`/`.cc`/`.cxx` files there into:
+
+- Windows: `<project>/Build/Gameplay.dll` (plus `Gameplay.lib` import library)
+- Linux: `<project>/Build/libGameplay.so`
+
+The module is compiled against engine include directories and linked against `Core.lib`/`Core.dll` or `libCore.so`, plus Vulkan. The engine and its binaries stay in the engine repository; no engine files are copied into projects. `GameplayModule` loads the module and hot-reloads it when the binary changes. See [docs/SCRIPTING.md](docs/SCRIPTING.md) for the C ABI and build details.
+
+## Architecture at a Glance
+
+- **Core library** — `Application` owns the `Renderer`, asset registry and window list; each `Window` owns a GLFW/Vulkan surface, swapchain, ImGui context and ordered `Layer` stack.
+- **Client modes** — one `Client` executable selects its mode from arguments/presence of `project.rune`: launcher (`LauncherLayer`), editor (`ClientLayer`), or standalone player (`GameLayer`).
+- **Editor** — ImGui docking layout with Scene Graph, Viewport, Inspector, Physics, Console, Asset Drawer, Script Editor and Node Editor, organized into `Scene` and `Animation` workspaces.
+- **Data** — sparse-set ECS registry and `Scene` hierarchy; readable text serialization (`RuneScene 1`); JSON/comment node-graph headers; `RuneProject 1` project manifest with asset remapping.
+- **Rendering** — client-only Vulkan renderer: offscreen viewport target, directional shadow map, depth prepass, SSAO, sky/IBL, opaque lit pass (`Unlit`, `Lambert`, `Blinn-Phong`, `PBR`, `Full BSDF`), optional screen-space GI/reflections, transparent/transmissive pass with refraction snapshots, and physics debug wireframes.
+- **Physics** — Jolt Physics wrapper (`PhysicsWorld`) mapping ECS rigid bodies, compound entity colliders, per-bone colliders, constraints and ragdolls into a fixed-step simulation.
+- **Scripting** — Lua 5.4 via sol2 for hand-written scripts and generated node graphs; native C++ gameplay modules loaded through a pure C ABI; both are hot-reloadable and share the same entities/transforms during Play.
+
+Detailed subsystem docs:
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [ARCHITECTURE.md](docs/design/ARCHITECTURE.md) | System overview, subsystem relationships | TODO |
-| [NETWORKING.md](docs/design/NETWORKING.md) | P2P architecture, GameNetworkingSockets usage | TODO |
-| [ECS.md](docs/design/ECS.md) | Entity-Component design | Current |
-| [ASSET_PIPELINE.md](docs/design/ASSET_PIPELINE.md) | Asset loading, hot-reload strategy | TODO |
+| [docs/design/ARCHITECTURE.md](docs/design/ARCHITECTURE.md) | Module boundaries, startup paths, frame/update order, Play/Stop | Current |
+| [docs/design/RENDERING.md](docs/design/RENDERING.md) | Render passes, lighting methods, materials, effects, debug overlays | Current |
+| [docs/design/PHYSICS.md](docs/design/PHYSICS.md) | Bodies, colliders, constraints, ragdolls, stepping and editor tools | Current |
+| [docs/design/ASSET_PIPELINE.md](docs/design/ASSET_PIPELINE.md) | Import, caching, GPU upload, hot reload, skeletons/animation, remapping | Current |
+| [docs/design/ECS.md](docs/design/ECS.md) | Registry, all components, hierarchy, scene serialization | Current |
+| [docs/design/NETWORKING.md](docs/design/NETWORKING.md) | Current stub status and planned P2P architecture | Planned / stub |
 
----
+## Projects and Launcher
+
+Editor data lives outside the engine repository. Creating a project generates a self-contained tree:
+
+```text
+MyProject/
+  project.rune          # manifest: name, scene, window settings, asset table, skeleton edits
+  Scenes/
+    scene.rune          # main scene (RuneScene 1 text format)
+  Source/
+    Gameplay.cpp        # starter project-scoped C++ gameplay module
+  Assets/
+    Models/             # .glb/.gltf and sidecar files
+    Textures/           # standalone .png/.jpg/.jpeg/.tga/.bmp files
+    Scripts/            # Lua and node-graph .lua files
+  Layouts/
+    imgui.ini           # ImGui window/docking state
+    imgui.layouts       # named editor workspaces (docking IDs + panel visibility)
+    imgui.theme         # editor palette and style
+  Build/                # generated gameplay module (Gameplay.dll / libGameplay.so)
+```
+
+- `Client.exe --project <folder>` opens the standalone player for any project folder. A shipped project with `project.rune` next to `Client.exe` starts directly as a player.
+- Launcher **Open Project** validates `project.rune` and the manifest's scene path; **Create Project** writes the starter scene, gameplay source and folder layout.
+- The editor **File** menu keeps New Scene, Open Project, Save Project, Save Project As and Exit scoped to the active project. Switching projects swaps the asset root, loaded scripts and layout files.
+- `ProjectSave` writes only scene-referenced models and textures (plus all loaded scripts), copies required source files/sidecars into `Assets/`, records ownership so scene asset IDs can be remapped on load, and persists skeleton bone reparent edits.
+- Legacy projects with `scene.rune` at the project root and assets directly under `Assets/` still load because the scene path and asset paths come from `project.rune`.
+
+Full format and save/load details are in [docs/PROJECTS.md](docs/PROJECTS.md).
+
+## Editor
+
+- **Menus** — **File** (New Scene, Open, Save, Save As, Exit), **Edit** (Undo/Redo, Theme palette/style/custom colors, Gameplay Source), **View** (panel toggles, gizmo, camera actions, reset layout), **Renderer** (lighting method, Full BSDF toggle, Global Illumination/SSR+SSGI, Physics Debug settings, pipeline status).
+- **Workspaces** — A ribbon switches between the default **Scene** workspace and the **Animation** workspace. Each stores its own dock ID and panel visibility mask and can be reset independently. Layout and theme persist under `<project>/Layouts/`.
+- **Panels** — Scene Graph, Viewport, Inspector, Physics, Console, Asset Drawer, Script Editor, Node Editor.
+- **Scene Graph** — entity creation/deletion (rename in the Inspector); add Mesh, Light, Camera, Collider, Constraint, Script or Native Behavior; drag-and-drop reparenting; entity/collider/bone drags onto other endpoints to create constraints; bone reparenting (persisted in `project.rune`).
+- **Viewport** — offscreen scene render displayed in ImGui; MMB orbit, Shift+MMB pan, wheel zoom, Numpad views, F/Home/Numpad `.` frame; W/E/R gizmo tools; Play/Stop.
+- **Play/Stop** — Play snapshots the scene (also used by undo/redo), switches to the active scene camera, resets animation time, runs Lua, C++ gameplay and Jolt physics, and hides the gizmo. Stop tears down scripts/behaviors, restores the snapshot and selection, rebuilds physics and returns to the editor camera.
+
+Detailed controls and workflows are in [docs/EDITOR.md](docs/EDITOR.md).
+
+## Scripting Summary
+
+- **Lua** — scripts under `<project>/Assets/Scripts` attached through `ScriptComponent::Scripts`. `LuaScriptRuntime` exposes the `rune` library (`log`, `warn`, `error`, `get/setPosition`, `get/setRotation`, `get/setScale`, `findEntity`, `getTime`, `getDeltaTime`) and calls `onStart(self)`, `onUpdate(self, dt)`, `onDestroy(self)`. File changes detected by stamp/size/source hash recompile and restart the script; a compile error logs and keeps the last good version running.
+- **Node graphs** — authoring format stored inside a `.lua` file as a JSON comment header (`-- RUNE_NODE_GRAPH_BEGIN` … `-- RUNE_NODE_GRAPH_END`) followed by generated Lua. Nodes: `On Start`, `On Update`, `On Destroy`, `Log`, `Translate`, `Rotate`, `Set Position`, `Set Rotation`, `Set Scale`, `Branch`, `Number`, `Vector`. Graph edits auto-generate and save the Lua. Graphs execute through the same Lua runtime/hot reload; there is no separate graph VM.
+- **C++ gameplay** — `<project>/Source/` compiles to `Gameplay.dll`/`libGameplay.so`. The module exports `RuneGameplayEntry` and returns `RuneGameplayModule`; entities attach named behaviors via `ScriptComponent::Behaviors`. The host ABI (`GameplayApi.h`) currently exposes logging, transform get/set, entity lookup by name and Play time. The loader hot-reloads changed modules by copying to a temp file and swapping after validation.
+- **Relationship** — Lua/graph scripts and native behaviors run on the same entities and share transforms. During Play, Lua updates first, then the gameplay module, then physics. There is no Lua/graph bridge to C++ behaviors (and no Lua-callable graph/script invoke API); see [docs/SCRIPTING.md](docs/SCRIPTING.md) for details and limitations.
+
+## Physics and Rendering Summary
+
+- **Physics** — Jolt Physics, fixed timestep (default 1/60 s, max 4 substeps, clamp 1/240–0.1 s, 1–16 substeps). Rigid bodies can be Static, Kinematic or Dynamic with compound box/sphere/capsule entity colliders and per-bone colliders. Constraints: Fixed, Point, Hinge, Slider, Swing Twist. Bone colliders follow animation kinematically, or simulate dynamically as a ragdoll (volume-distributed mass, skeleton pose write-back). Physics panel controls gravity, timestep, substeps, pause and single-frame stepping.
+- **Rendering** — five lighting methods bound as pipelines over shared render passes: `Unlit`, `Lambert`, `Blinn-Phong`, `PBR`, `Full BSDF`. Full BSDF supports glTF `KHR_materials_*` factors and 19 texture slots (base color, metallic-roughness, normal, emissive, occlusion, specular, specular color, clearcoat + roughness + normal, sheen color + roughness, anisotropy, transmission, thickness, diffuse transmission + color, iridescence, iridescence thickness), texture transforms and second UV set. Shadows, SSAO, sky/IBL, SSGI/SSR and refraction are described in [docs/design/RENDERING.md](docs/design/RENDERING.md).
 
 ## Tooling Reference
 
-| Tool | Config File | Purpose |
+| Tool | Config/File | Purpose |
 |------|-------------|---------|
-| Editor config | `.editorconfig` | Cross-editor consistency (indent, line endings) |
-| clang-format | `.clang-format` | C++ code formatting (run: `clang-format -i file.cpp`) |
-| Doxygen | `docs/API/Doxyfile` | API documentation generator |
-| GitHub Actions | `.github/workflows/build.yml` | CI builds for Windows/Linux |
+| Editor config | `.editorconfig` | Cross-editor indentation and line endings |
+| clang-format | `.clang-format` | C++ formatting rules |
+| Premake | `Build-Basic-Application.lua`, `Build-Basic-Server.lua` | Windows/Linux project generation |
+| Doxygen | `docs/API/Doxyfile` | C++ API reference generator |
+| GitHub Actions | `.github/workflows/build.yml` | Windows MSBuild and Linux Make builds |
+| Setup scripts | `BuildScripts/Setup-Windows.bat`, `BuildScripts/Setup-Linux.sh` | Run from `BuildScripts/` to generate both workspaces with bundled Premake |
 
----
+## Quick Commands
 
-## Vulkan and docking
-
-The launcher draws the blue debug triangle behind the UI. Use **Open Client** to open the editor workspace; **Escape** in the launcher does the same and closes the launcher. Each Rune window has its own dockspace; closing one leaves the others running.
-
-The Client workspace has a top **File** menu (New Scene, Open Project, Save Project, Save Project As, Exit), **View** menu (panel toggles, gizmo visibility, camera actions and reset layout) and **Renderer** menu (lighting method, Full BSDF pipeline and **Physics Debug** visualization settings). A layout ribbon below the menu bar switches between the default **Scene** workspace and the **Animation** workspace (Scene Graph, Viewport, Inspector and Physics), each with its own dock-space ID and panel visibility defaults plus **Reset Layout**. The Inspector's Physics section edits a selected entity's body properties, multiple entity or bone colliders and constraints. The Physics panel edits world gravity, fixed timestep/substeps, pause/step playback and toggles physics debug visualization. The Viewport renders the ECS scene through the lighting pipeline into an offscreen target; GLB loading extracts meshes, materials, textures, skeletons and animation clips. Scene edits are undoable with Ctrl+Z/Ctrl+Y. Projects save and open with Ctrl+S / Ctrl+O (Ctrl+Shift+S for Save As) as a folder holding `project.rune`, `scene.rune` and `Assets/`. The Client saves its editor layout in `imgui.ini`.
-
-Use the Vulkan SDK loader (`vulkan-1` on Windows), not GLAD. The compiled Dear ImGui sources and GLFW/Vulkan backends are based on `v1.92.9b-docking`; the non-docking branch lacks the required APIs.
-
-The Viewport has Play and Stop controls. Play switches to the active scene camera, runs Jolt physics, and hides the transform gizmo; Stop restores the pre-play scene snapshot and returns to the editor camera. Skeletal animations advance automatically in edit mode as well; Play resets animation time and Stop restores the captured pose. **Renderer > Physics Debug** draws rigid-body colliders and constraints as wireframes in the viewport (green static, blue kinematic, orange dynamic, purple bone colliders), rebuilt from live ECS collider settings every frame. Its submenu enables the overlay and toggles colliders, bone colliders, constraints and constraint axes. The viewport camera is independent of scene cameras: MMB orbits, Shift+MMB pans, the wheel zooms, Numpad 1/3/7 select Front/Right/Top views, Numpad 5 toggles orthographic projection, and F/Home/Numpad . frames the selected entity. The View menu also exposes Frame Selected, Orthographic View, and Reset Viewport Camera.
-
-## Quick Commands Reference
-
-### Format Code
 ```bash
-# Format all C++ files
-find . -name "*.cpp" -o -name "*.h" | xargs clang-format -i
-```
+# Format C++ sources
+find Core Client Server -name "*.cpp" -o -name "*.h" | xargs clang-format -i
 
-### Generate API Docs
-```bash
+# Generate API docs (output: docs/API/output/html/index.html)
 cd docs/API && doxygen Doxyfile
-# Output: docs/API/output/html/index.html
 ```
 
+## Documentation
+
+| Document | Purpose |
+|----------|---------|
+| [docs/BUILDING.md](docs/BUILDING.md) | Build prerequisites, workspace commands, outputs, CI and gameplay builds |
+| [docs/PROJECTS.md](docs/PROJECTS.md) | Project tree, manifest and scene formats, save/load and remapping |
+| [docs/EDITOR.md](docs/EDITOR.md) | Launcher, menus, panels, workspaces, shortcuts, Play/Stop and authoring flows |
+| [docs/SCRIPTING.md](docs/SCRIPTING.md) | Lua API/lifecycle, node graph format/codegen, C++ gameplay ABI and builds |
+| [docs/design/ARCHITECTURE.md](docs/design/ARCHITECTURE.md) | System architecture and frame flow |
+| [docs/design/RENDERING.md](docs/design/RENDERING.md) | Renderer passes, lighting, materials and debug drawing |
+| [docs/design/PHYSICS.md](docs/design/PHYSICS.md) | Jolt integration, colliders, constraints and ragdolls |
+| [docs/design/ASSET_PIPELINE.md](docs/design/ASSET_PIPELINE.md) | Asset import, caching, hot reload and project remapping |
+| [docs/design/ECS.md](docs/design/ECS.md) | ECS registry, components, scene and serialization |
+| [docs/design/NETWORKING.md](docs/design/NETWORKING.md) | Networking status and planned P2P design |
+| [docs/API/README.md](docs/API/README.md) | Doxygen usage and API docs overview |
+
 ---
 
-*Last updated: 2024-12-20*
-
----
-
-## Files Created by This Harness
-
-| File | Purpose |
-|------|---------|
-| `.editorconfig` | Cross-editor consistency (indent, line endings) |
-| `.clang-format` | C++ code formatting rules |
-| `.gitignore` | Comprehensive ignore list for builds/IDEs |
-| `docs/API/Doxyfile` | Doxygen config for API docs |
-| `docs/API/README.md` | API doc generation guide |
-
----
-
-*Last updated: 2024-12-20*
+*Last updated: 2026-12-27*

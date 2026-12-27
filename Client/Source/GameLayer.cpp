@@ -44,6 +44,11 @@ GameLayer::GameLayer(const std::filesystem::path& projectDirectory)
 	if (m_PhysicsWorld)
 		m_PhysicsWorld->Rebuild(m_Scene);
 
+	m_LuaRuntime.Initialize(&assets);
+	m_GameplayModule.Load(Rune::GameplayModule::DefaultDllPathGet(m_ProjectDirectory));
+	m_LuaRuntime.BeginPlay(m_Scene);
+	m_GameplayModule.BeginPlay(m_Scene);
+
 	m_Loaded = true;
 	RUNE_INFO("Game started: project '{}'", m_Project.Name);
 }
@@ -55,6 +60,10 @@ GameLayer::~GameLayer()
 		ImGui_ImplVulkan_RemoveTexture(m_ViewportTexture);
 		m_ViewportTexture = VK_NULL_HANDLE;
 	}
+	m_LuaRuntime.EndPlay();
+	m_GameplayModule.EndPlay();
+	m_GameplayModule.Unload();
+	m_LuaRuntime.Shutdown();
 	m_PhysicsWorld.reset();
 	m_ViewportRenderer.reset();
 	RUNE_DEBUG("Destroyed Game-Layer!");
@@ -114,6 +123,9 @@ void GameLayer::OnUpdate(float ts)
 			animation->Time = std::clamp(animation->Time, 0.0f, clip->duration);
 		}
 	});
+
+	m_LuaRuntime.Update(m_Scene, ts);
+	m_GameplayModule.Update(ts);
 
 	if (m_PhysicsWorld)
 		m_PhysicsWorld->Step(m_Scene, ts);

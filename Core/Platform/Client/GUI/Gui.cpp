@@ -5,6 +5,7 @@
 #include "../Source/log/log.h"
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 
 namespace Rune {
@@ -790,6 +791,22 @@ void Gui::Init(const GuiConfig& config)
                GuiStylePresetName(m_StylePreset),
                m_DockingEnabled ? "yes" : "no",
                config.FontPath.empty() ? "no" : "yes");
+}
+
+void Gui::LayoutFileSet(const std::string& path)
+{
+    m_LayoutFile = path;
+    m_ThemeFile = m_LayoutFile.empty()
+        ? std::string("imgui.theme")
+        : (std::filesystem::path(m_LayoutFile).parent_path() / "imgui.theme").string();
+    if (m_Context)
+    {
+        ImGuiContext* previousContext = ImGui::GetCurrentContext();
+        ImGui::SetCurrentContext(m_Context);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = m_LayoutFile.empty() ? nullptr : m_LayoutFile.c_str();
+        ImGui::SetCurrentContext(previousContext);
+    }
 }
 
 void Gui::ColorPaletteSet(GuiColorPalette palette)

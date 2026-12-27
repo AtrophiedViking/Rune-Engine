@@ -54,6 +54,9 @@ namespace Rune {
 		// Editor reparent correction applied after animation sampling and before
 		// per-entity bone overrides, preserving the bone's world transform.
 		glm::mat4 localOffset{ 1.0f };
+		// Set when the editor edits this joint's parent/offset so project saves
+		// can persist and restore only modified bones.
+		bool reparented = false;
 		glm::mat4 inverseBind{ 1.0f };
 	};
 

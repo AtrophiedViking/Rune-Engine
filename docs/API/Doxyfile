@@ -4,7 +4,7 @@
 # PROJECT INFORMATION
 PROJECT_NAME           = "Rune Engine"
 PROJECT_NUMBER         = "0.1.0"
-PROJECT_BRIEF          = "A Vulkan-based game engine with P2P networking support"
+PROJECT_BRIEF          = "A Vulkan-based game engine, editor and runtime with scripting and physics"
 PROJECT_LOGO           = ""
 OUTPUT_DIRECTORY       = output
 CREATE_SUBDIRS         = NO
@@ -19,14 +19,12 @@ GENERATE_MAN           = NO
 GENERATE_PERLMOD       = NO
 GENERATE_XML           = YES
 XML_OUTPUT             = xml
-GENERATE_AUTOGEN_GRAPH = YES
 
 # C++20 SUPPORT
 C++                = YES
-MATERIALS_DOC      = YES
 
 # INPUT FILES
-INPUT                  = ../../Core ../../Client ../../Server
+INPUT                  = README.md ../../Core ../../Client ../../Server
 RECURSIVE              = YES
 EXCLUDE                = ../../Vendor ../../Binaries build out
 EXCLUDE_SYMLINKS       = NO
@@ -87,7 +85,6 @@ OPTIMIZE_OUTPUT_VHDL   = NO
 
 # SYMBOL NAMESPACES
 NAMESPACES_IN_MEMBER_IMPORTS = YES
-ALIASES                  = 
 
 # WARNINGS AND QUIET MODE
 QUIET                    = NO

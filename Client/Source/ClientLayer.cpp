@@ -1,6 +1,7 @@
 #include "ClientLayer.h"
 #include "MenuLayer.h"
 #include "Application-Client.h"
+#include "Assets/ProjectFile.h"
 #include "Renderer/Core/ViewportRenderer.h"
 #include "Physics/PhysicsWorld.h"
 #include "ECS/Components.h"
@@ -13,24 +14,40 @@
 #include <cmath>
 #include <unordered_map>
 
-ClientLayer::ClientLayer()
+ClientLayer::ClientLayer(const std::filesystem::path& projectDirectory)
 	: m_AssetDrawer(Rune::Application::Get().AssetRegistryGet())
 {
 	RUNE_DEBUG("Created New Client-Layer!");
 	m_ViewportRenderer = std::make_unique<Rune::ViewportRenderer>(Rune::Application::Get().RendererGet());
-	m_ModelAsset = Rune::Application::Get().AssetRegistryGet().ModelLoadAsync("Kobold.glb");
-	m_MeshLoadPending = m_ModelAsset != Rune::INVALID_ASSET_ID;
 	m_FocusViewportRequested = true;
 	m_PhysicsWorld = std::make_unique<Rune::PhysicsWorld>();
 	if (!m_PhysicsWorld->Initialize())
 		RUNE_ERROR("Failed to initialize Jolt Physics");
-	LoadLayouts();
-	CreateDefaultScene();
-	m_History.Clear();
+	m_LuaRuntime.Initialize(&Rune::Application::Get().AssetRegistryGet());
+
+	std::string error;
+	if (!LoadProjectFromDirectory(projectDirectory, error))
+	{
+		RUNE_ERROR("Failed to open project '{}': {}", projectDirectory.string(), error);
+		m_ProjectDirectory = projectDirectory;
+		m_ProjectName = projectDirectory.filename().string();
+		m_ScriptEditorPanel.SetProjectDirectory(m_ProjectDirectory);
+		CreateDefaultScene();
+		m_History.Clear();
+		SelectFirstEntity();
+		if (m_PhysicsWorld)
+			m_PhysicsWorld->Rebuild(m_Scene);
+		LoadLayouts();
+	}
+
+	m_GameplayModule.Load(Rune::GameplayModule::DefaultDllPathGet(m_ProjectDirectory));
 }
 
 ClientLayer::~ClientLayer()
 {
+	m_LuaRuntime.Shutdown();
+	m_GameplayModule.EndPlay();
+	m_GameplayModule.Unload();
 	if (m_ViewportTexture != VK_NULL_HANDLE)
 	{
 		ImGui_ImplVulkan_RemoveTexture(m_ViewportTexture);
@@ -54,16 +71,6 @@ void ClientLayer::OnUpdate(float ts)
 		auto& assets = Rune::Application::Get().AssetRegistryGet();
 		m_AssetDrawer.Update(assets, m_Time,
 			[this](Rune::AssetId modelId, const std::string& name) { AddModelToScene(modelId, name); });
-	}
-	if (m_MeshLoadPending && m_ModelAsset != Rune::INVALID_ASSET_ID)
-	{
-		const auto& assets = Rune::Application::Get().AssetRegistryGet();
-		if (assets.ModelIsReady(m_ModelAsset) || assets.ModelLoadFailed(m_ModelAsset))
-		{
-			m_MeshLoadPending = false;
-			if (assets.ModelIsReady(m_ModelAsset))
-				m_FocusViewportRequested = true;
-		}
 	}
 	// Advance skeletal animation before stepping physics so bone colliders and
 	// constraints see the current evaluated pose in the same frame.
@@ -100,6 +107,20 @@ void ClientLayer::OnUpdate(float ts)
 				animation->Time = std::clamp(animation->Time, 0.0f, clip->duration);
 			}
 		});
+	}
+	if (m_IsPlaying)
+	{
+		m_LuaRuntime.Update(m_Scene, ts);
+		m_GameplayModule.Update(ts);
+	}
+	else
+	{
+		m_GameplayReloadPollDelay += ts;
+		if (m_GameplayReloadPollDelay >= 0.5f)
+		{
+			m_GameplayReloadPollDelay = 0.0f;
+			m_GameplayModule.PollHotReload();
+		}
 	}
 	if (m_IsPlaying && m_PhysicsWorld)
 	{
@@ -194,12 +215,45 @@ void ClientLayer::OnImGuiRender()
 	RenderInspector();
 	RenderPhysicsPanel();
 	RenderThemeCustomize();
+
+	// A panel opened from the Scene Graph or Inspector (for example a script
+	// editor) needs to be docked before it is drawn for the first time this frame.
+	if (visibilityMask() != beforePanelsVisibility)
+	{
+		SyncActiveLayoutMask();
+		EnsurePanelsInDockSpace();
+		CaptureLayoutDock(m_ActiveLayout);
+		SaveLayouts();
+	}
+	const unsigned beforePanelCloseVisibility = visibilityMask();
+
 	if (m_ShowConsole)
 		m_ConsolePanel.Render(Rune::Application::Get().LoggerGet());
 	if (m_ShowAssetDrawer)
 	{
 		m_AssetDrawer.Render(Rune::Application::Get().AssetRegistryGet(), m_Time, m_ShowAssetDrawer,
 			[this](Rune::AssetId modelId, const std::string& name) { AddModelToScene(modelId, name); });
+	}
+	{
+		Rune::AssetRegistry& scriptAssets = Rune::Application::Get().AssetRegistryGet();
+		if (m_ShowScriptEditor)
+		{
+			if (m_FocusScriptEditorRequested)
+			{
+				ImGui::SetNextWindowFocus();
+				m_FocusScriptEditorRequested = false;
+			}
+			m_ScriptEditorPanel.Render(scriptAssets, m_ShowScriptEditor, m_SelectedScript);
+		}
+		if (m_ShowNodeEditor)
+		{
+			if (m_FocusNodeEditorRequested)
+			{
+				ImGui::SetNextWindowFocus();
+				m_FocusNodeEditorRequested = false;
+			}
+			m_NodeEditorPanel.Render(scriptAssets, m_ShowNodeEditor, m_SelectedScript);
+		}
 	}
 
 	if (m_PhysicsRebuildPending && !ImGui::IsAnyItemActive() && m_PhysicsWorld)
@@ -208,7 +262,7 @@ void ClientLayer::OnImGuiRender()
 		m_PhysicsRebuildPending = false;
 	}
 
-	if (visibilityMask() != beforePanelsVisibility)
+	if (visibilityMask() != beforePanelCloseVisibility)
 	{
 		SyncActiveLayoutMask();
 		CaptureLayoutDock(m_ActiveLayout);
@@ -216,33 +270,63 @@ void ClientLayer::OnImGuiRender()
 	}
 }
 
+bool ClientLayer::LoadProjectFromDirectory(const std::filesystem::path& projectDirectory, std::string& error)
+{
+	if (projectDirectory.empty())
+	{
+		error = "No project folder selected.";
+		return false;
+	}
+	std::error_code ec;
+	const std::filesystem::path canonical = std::filesystem::weakly_canonical(projectDirectory, ec);
+	const std::filesystem::path normalized = ec ? projectDirectory.lexically_normal() : canonical;
+
+	if (m_IsPlaying)
+		StopScene();
+
+	if (!Rune::ProjectDirectoriesEnsure(normalized, error))
+		return false;
+
+	Rune::ProjectFile project;
+	auto& assets = Rune::Application::Get().AssetRegistryGet();
+	if (!Rune::ProjectLoad(normalized, project, m_Scene, assets, error))
+		return false;
+
+	m_ProjectDirectory = normalized;
+	m_ProjectName = project.Name.empty() ? normalized.filename().string() : project.Name;
+	m_ScriptEditorPanel.SetProjectDirectory(normalized);
+	m_SelectedEntity = Rune::InvalidEntityId;
+	m_SelectedMaterialEntity = Rune::InvalidEntityId;
+	m_SelectedMaterial = Rune::INVALID_ASSET_ID;
+	m_SelectedScript = Rune::INVALID_ASSET_ID;
+	m_FocusScriptEditorRequested = false;
+	m_FocusNodeEditorRequested = false;
+	m_ContextEntity = Rune::InvalidEntityId;
+	m_OpenEntityContextMenu = false;
+	m_OpenConstraintContextMenu = false;
+	m_OpenColliderContextMenu = false;
+	ClearPhysicsSelection();
+	m_History.Clear();
+	SelectFirstEntity();
+	if (m_PhysicsWorld)
+		m_PhysicsWorld->Rebuild(m_Scene);
+
+	if (GetOwner())
+		GetOwner()->GuiGet().LayoutFileSet(Rune::ProjectLayoutFileGet(normalized).string());
+	LoadLayouts();
+	m_LayoutInitialized = false;
+	m_LayoutDirty = true;
+	m_ResetLayoutRequested = false;
+	m_FocusViewportRequested = true;
+	return true;
+}
+
 void ClientLayer::CreateDefaultScene()
 {
 	m_Scene.Clear();
 	ClearPhysicsSelection();
 	m_SelectedEntity = Rune::InvalidEntityId;
-
-	const Rune::EntityId root = m_Scene.CreateEntity("Scene");
-	auto& registry = m_Scene.RegistryGet();
-
-	const Rune::EntityId camera = m_Scene.CreateEntity("Camera", root);
-	if (auto* transform = registry.TryGet<Rune::TransformComponent>(camera))
-	{
-		transform->Position = { 0.0f, 0.65f, 1.6f };
-		transform->Rotation = { -8.0f, 0.0f, 0.0f };
-	}
-	registry.Emplace<Rune::CameraComponent>(camera);
-
-	const Rune::EntityId light = m_Scene.CreateEntity("Directional Light", root);
-	if (auto* transform = registry.TryGet<Rune::TransformComponent>(light))
-		transform->Rotation = { -45.0f, -30.0f, 0.0f };
-	registry.Emplace<Rune::LightComponent>(light);
-
-	const Rune::EntityId kobold = m_Scene.CreateEntity("Kobold", root);
-	registry.Emplace<Rune::MeshComponent>(kobold, Rune::MeshComponent{ m_ModelAsset, true });
-	registry.Emplace<Rune::AnimationComponent>(kobold);
-
-	SelectEntity(kobold);
+	Rune::ProjectStarterSceneFill(m_Scene);
 	if (m_PhysicsWorld)
 		m_PhysicsWorld->Rebuild(m_Scene);
 }
@@ -406,6 +490,8 @@ void ClientLayer::PlayScene()
 	m_IsPlaying = true;
 	m_PhysicsPaused = false;
 	m_GuiInput.ResetDrag();
+	m_LuaRuntime.BeginPlay(m_Scene);
+	m_GameplayModule.BeginPlay(m_Scene);
 	if (m_PhysicsWorld)
 		m_PhysicsWorld->Rebuild(m_Scene);
 	RUNE_INFO("Play mode started");
@@ -415,6 +501,9 @@ void ClientLayer::StopScene()
 {
 	if (!m_IsPlaying)
 		return;
+
+	m_LuaRuntime.EndPlay();
+	m_GameplayModule.EndPlay();
 
 	std::unordered_map<Rune::EntityId, Rune::EntityId> remap;
 	if (m_PlaySnapshot.Data.empty() || !m_Scene.LoadFromString(m_PlaySnapshot.Data, &remap))

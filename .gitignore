@@ -53,6 +53,7 @@ coverage/
 
 # === Docs (generated) ===
 docs/_build/
+docs/API/output/
 doxygen/output/
 
 # === Catch2 Downloaded ===

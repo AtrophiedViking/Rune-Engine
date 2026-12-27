@@ -1,8 +1,11 @@
 #include "ProjectFile.h"
 #include "../ECS/Components.h"
+#include "../Scripting/GameplayTemplate.h"
+#include "Platform/RunePlatform.h"
 #include "log/log.h"
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <set>
@@ -40,6 +43,22 @@ namespace Rune
 			if (!extension.empty() && extension.front() == '.')
 				extension.erase(extension.begin());
 			return LowerString(std::move(extension));
+		}
+
+		std::string ScriptFileStemGet(const std::string& name)
+		{
+			std::string stem;
+			for (const char c : name)
+			{
+				const unsigned char uc = static_cast<unsigned char>(c);
+				if (std::isalnum(uc) || c == '-' || c == '_')
+					stem.push_back(c);
+				else if (c == ' ' || c == '.')
+					stem.push_back('_');
+			}
+			if (stem.empty())
+				stem = "script";
+			return stem;
 		}
 
 		bool IsTextureExtension(const std::string& extension)
@@ -185,6 +204,315 @@ namespace Rune
 			const auto it = map.find(oldId);
 			return it != map.end() ? it->second : INVALID_ASSET_ID;
 		}
+
+		std::string TrimProjectString(const std::string& value)
+		{
+			std::size_t begin = 0;
+			while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])))
+				++begin;
+			std::size_t end = value.size();
+			while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])))
+				--end;
+			return value.substr(begin, end - begin);
+		}
+
+		bool ProjectNameValid(const std::string& name)
+		{
+			if (name.empty() || name == "." || name == "..")
+				return false;
+			if (name.back() == '.' || name.back() == ' ')
+				return false;
+			static constexpr const char* forbidden = "<>:\"/\\|?*";
+			for (const unsigned char c : name)
+			{
+				if (c < 32 || std::strchr(forbidden, static_cast<int>(c)) != nullptr)
+					return false;
+			}
+			// Windows device names are not valid folder names on any platform when
+			// projects are copied between machines.
+			std::string stem = name;
+			const std::size_t dot = stem.find('.');
+			if (dot != std::string::npos)
+				stem.erase(dot);
+			stem = LowerString(std::move(stem));
+			static constexpr const char* reserved[] =
+			{
+				"con", "prn", "aux", "nul",
+				"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+				"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+			};
+			for (const char* device : reserved)
+			{
+				if (stem == device)
+					return false;
+			}
+			return true;
+		}
+
+		// Restores editor bone reparents after a project's models are loaded. Edits
+		// are applied parent-before-child so intermediate hierarchies stay acyclic.
+		bool RestoreSkeletonBoneEdits(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			if (project.SkeletonBones.empty())
+				return true;
+
+			for (const auto& [savedModelId, loadedModelId] : modelRemap)
+			{
+				const ModelAsset* model = assets.ModelTryGet(loadedModelId);
+				if (!model)
+					continue;
+
+				for (std::uint32_t skeletonIndex = 0; skeletonIndex < model->skeletonIds.size(); ++skeletonIndex)
+				{
+					std::vector<const ProjectSkeletonBoneEntry*> edits;
+					for (const ProjectSkeletonBoneEntry& entry : project.SkeletonBones)
+					{
+						if (entry.Model == savedModelId && entry.SkeletonIndex == skeletonIndex)
+							edits.push_back(&entry);
+					}
+					if (edits.empty())
+						continue;
+
+					const AssetId skeletonId = model->skeletonIds[skeletonIndex];
+					const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+					if (!skeleton)
+					{
+						error = "Project '" + project.Name + "': skeleton #" +
+							std::to_string(skeletonIndex) + " is missing";
+						return false;
+					}
+
+					const int jointCount = static_cast<int>(skeleton->joints.size());
+					std::unordered_map<int, const ProjectSkeletonBoneEntry*> byBone;
+					for (const ProjectSkeletonBoneEntry* entry : edits)
+					{
+						if (entry->BoneIndex < 0 || entry->BoneIndex >= jointCount ||
+							entry->ParentIndex < -1 || entry->ParentIndex >= jointCount ||
+							entry->ParentIndex == entry->BoneIndex)
+						{
+							error = "Project '" + project.Name + "': invalid skeleton bone edit for bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+						if (!byBone.emplace(entry->BoneIndex, entry).second)
+						{
+							error = "Project '" + project.Name + "': duplicate skeleton bone edit for bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+					}
+
+					std::vector<const ProjectSkeletonBoneEntry*> ordered;
+					ordered.reserve(byBone.size());
+					std::set<int> restored;
+					while (ordered.size() < byBone.size())
+					{
+						bool progressed = false;
+						for (const auto& [boneIndex, entry] : byBone)
+						{
+							if (restored.contains(boneIndex))
+								continue;
+							if (entry->ParentIndex >= 0 && byBone.contains(entry->ParentIndex) &&
+								!restored.contains(entry->ParentIndex))
+							{
+								continue;
+							}
+							restored.insert(boneIndex);
+							ordered.push_back(entry);
+							progressed = true;
+						}
+						if (!progressed)
+						{
+							error = "Project '" + project.Name + "': skeleton bone edits contain a parent cycle";
+							return false;
+						}
+					}
+
+					for (const ProjectSkeletonBoneEntry* entry : ordered)
+					{
+						if (!assets.SkeletonBoneReparent(skeletonId, entry->BoneIndex, entry->ParentIndex,
+							entry->LocalOffset))
+						{
+							error = "Project '" + project.Name + "': failed to restore skeleton bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+	}
+
+	bool ProjectDirectoriesEnsure(const std::filesystem::path& projectDirectory, std::string& error)
+	{
+		if (projectDirectory.empty())
+		{
+			error = "Project folder is empty.";
+			return false;
+		}
+		const std::filesystem::path directories[] =
+		{
+			projectDirectory / "Assets" / "Models",
+			projectDirectory / "Assets" / "Textures",
+			projectDirectory / "Assets" / "Scripts",
+			projectDirectory / "Scenes",
+			projectDirectory / ProjectSourceFolder,
+			projectDirectory / ProjectLayoutsFolder,
+		};
+		std::error_code ec;
+		for (const std::filesystem::path& directory : directories)
+		{
+			std::filesystem::create_directories(directory, ec);
+			if (ec)
+			{
+				error = "Failed to create project folder '" + directory.string() + "': " + ec.message();
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::filesystem::path ProjectLayoutsDirectoryGet(const std::filesystem::path& projectDirectory)
+	{
+		return projectDirectory / ProjectLayoutsFolder;
+	}
+
+	std::filesystem::path ProjectLayoutFileGet(const std::filesystem::path& projectDirectory)
+	{
+		return ProjectLayoutsDirectoryGet(projectDirectory) / "imgui.ini";
+	}
+
+	std::filesystem::path ProjectSourceDirectoryGet(const std::filesystem::path& projectDirectory)
+	{
+		return projectDirectory / ProjectSourceFolder;
+	}
+
+	std::filesystem::path ProjectBuildDirectoryGet(const std::filesystem::path& projectDirectory)
+	{
+		return projectDirectory / ProjectBuildFolder;
+	}
+
+	std::filesystem::path ProjectGameplayLibraryPathGet(const std::filesystem::path& projectDirectory)
+	{
+		return ProjectBuildDirectoryGet(projectDirectory) / Platform::SharedLibraryFileNameGet("Gameplay");
+	}
+
+	bool ProjectGameplaySourceCreate(const std::filesystem::path& projectDirectory, std::string& error)
+	{
+		if (projectDirectory.empty())
+		{
+			error = "Project folder is empty.";
+			return false;
+		}
+		const std::filesystem::path sourcePath = ProjectSourceDirectoryGet(projectDirectory) / "Gameplay.cpp";
+		std::error_code ec;
+		if (std::filesystem::exists(sourcePath, ec))
+		{
+			error = "Gameplay source already exists: " + sourcePath.string();
+			return false;
+		}
+		if (!WriteTextFile(sourcePath, GameplayProjectSourceTemplate, error))
+			return false;
+		RUNE_INFO("Created project gameplay source: {}", sourcePath.string());
+		return true;
+	}
+
+	void ProjectStarterSceneFill(Scene& scene)
+	{
+		const EntityId root = scene.CreateEntity("Scene");
+		Registry& registry = scene.RegistryGet();
+
+		const EntityId camera = scene.CreateEntity("Camera", root);
+		if (auto* transform = registry.TryGet<TransformComponent>(camera))
+		{
+			transform->Position = { 0.0f, 0.65f, 1.6f };
+			transform->Rotation = { -8.0f, 0.0f, 0.0f };
+		}
+		registry.Emplace<CameraComponent>(camera);
+
+		const EntityId light = scene.CreateEntity("Directional Light", root);
+		if (auto* transform = registry.TryGet<TransformComponent>(light))
+			transform->Rotation = { -45.0f, -30.0f, 0.0f };
+		registry.Emplace<LightComponent>(light);
+	}
+
+	bool ProjectCreate(const std::filesystem::path& locationDirectory, const std::string& projectName,
+		std::filesystem::path& outProjectDirectory, std::string& error)
+	{
+		outProjectDirectory.clear();
+		error.clear();
+
+		const std::string name = TrimProjectString(projectName);
+		if (name.empty())
+		{
+			error = "Project name is required.";
+			return false;
+		}
+		if (!ProjectNameValid(name))
+		{
+			error = "Project name contains characters that are not allowed in a folder name.";
+			return false;
+		}
+		if (locationDirectory.empty())
+		{
+			error = "Choose a location for the project.";
+			return false;
+		}
+
+		std::error_code ec;
+		const std::filesystem::path location = std::filesystem::absolute(locationDirectory, ec);
+		if (ec)
+		{
+			error = "Invalid project location '" + locationDirectory.string() + "': " + ec.message();
+			return false;
+		}
+
+		const std::filesystem::path projectDirectory = (location / name).lexically_normal();
+		const bool exists = std::filesystem::exists(projectDirectory, ec);
+		if (ec)
+		{
+			error = "Cannot inspect project folder '" + projectDirectory.string() + "': " + ec.message();
+			return false;
+		}
+		if (exists)
+		{
+			if (!std::filesystem::is_directory(projectDirectory, ec) || ec)
+			{
+				error = "A file already exists at '" + projectDirectory.string() + "'.";
+				return false;
+			}
+			if (!std::filesystem::is_empty(projectDirectory, ec) || ec)
+			{
+				error = ec
+					? "Cannot inspect project folder '" + projectDirectory.string() + "': " + ec.message()
+					: "Folder already exists and is not empty: " + projectDirectory.string();
+				return false;
+			}
+		}
+
+		if (!ProjectDirectoriesEnsure(projectDirectory, error))
+			return false;
+
+		Scene starter;
+		ProjectStarterSceneFill(starter);
+		if (!WriteTextFile(projectDirectory / ProjectDefaultScenePath, starter.SaveToString(), error))
+			return false;
+		if (!ProjectGameplaySourceCreate(projectDirectory, error))
+			return false;
+
+		ProjectFile manifest;
+		manifest.Name = name;
+		manifest.Scene = ProjectDefaultScenePath;
+		if (!ProjectFileWrite(projectDirectory, manifest, error))
+			return false;
+
+		std::error_code canonicalError;
+		const std::filesystem::path canonical = std::filesystem::weakly_canonical(projectDirectory, canonicalError);
+		outProjectDirectory = canonicalError ? projectDirectory : canonical;
+		RUNE_INFO("Created project '{}' at {}", name, outProjectDirectory.string());
+		return true;
 	}
 
 	bool ProjectFileExists(const std::filesystem::path& projectDirectory)
@@ -260,6 +588,12 @@ namespace Rune
 				if (row >> entry.Id >> std::quoted(entry.Path) && entry.Id != INVALID_ASSET_ID && !entry.Path.empty())
 					project.Textures.push_back(std::move(entry));
 			}
+			else if (key == "script")
+			{
+				ProjectScriptEntry entry;
+				if (row >> entry.Id >> std::quoted(entry.Path) && entry.Id != INVALID_ASSET_ID && !entry.Path.empty())
+					project.Scripts.push_back(std::move(entry));
+			}
 			else if (key == "material")
 			{
 				ProjectOwnedAssetEntry entry;
@@ -278,10 +612,29 @@ namespace Rune
 				if (ReadOwnedEntry(row, entry))
 					project.ModelTextures.push_back(entry);
 			}
+			else if (key == "skeletonbone")
+			{
+				ProjectSkeletonBoneEntry entry;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex >>
+					entry.BoneIndex >> entry.ParentIndex);
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.LocalOffset[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID && entry.BoneIndex >= 0)
+					project.SkeletonBones.push_back(entry);
+			}
 		}
 
 		if (project.Scene.empty())
-			project.Scene = "scene.rune";
+			project.Scene = ProjectDefaultScenePath;
 		return true;
 	}
 
@@ -296,16 +649,33 @@ namespace Rune
 			manifest << "model " << entry.Id << ' ' << std::quoted(entry.Path) << '\n';
 		for (const ProjectTextureEntry& entry : project.Textures)
 			manifest << "texture " << entry.Id << ' ' << std::quoted(entry.Path) << '\n';
+		for (const ProjectScriptEntry& entry : project.Scripts)
+			manifest << "script " << entry.Id << ' ' << std::quoted(entry.Path) << '\n';
 		for (const ProjectOwnedAssetEntry& entry : project.Materials)
 			manifest << "material " << entry.Id << ' ' << entry.Model << ' ' << entry.Index << '\n';
 		for (const ProjectOwnedAssetEntry& entry : project.Animations)
 			manifest << "animation " << entry.Id << ' ' << entry.Model << ' ' << entry.Index << '\n';
 		for (const ProjectOwnedAssetEntry& entry : project.ModelTextures)
 			manifest << "modeltexture " << entry.Id << ' ' << entry.Model << ' ' << entry.Index << '\n';
+		if (!project.SkeletonBones.empty())
+		{
+			manifest << std::setprecision(9);
+			for (const ProjectSkeletonBoneEntry& entry : project.SkeletonBones)
+			{
+				manifest << "skeletonbone " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+					<< entry.BoneIndex << ' ' << entry.ParentIndex;
+				for (int column = 0; column < 4; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+						manifest << ' ' << entry.LocalOffset[column][line];
+				}
+				manifest << '\n';
+			}
+		}
 		return WriteTextFile(projectDirectory / ProjectFileName, manifest.str(), error);
 	}
 
-	bool ProjectSave(const Scene& scene, const AssetRegistry& assets,
+	bool ProjectSave(const Scene& scene, AssetRegistry& assets,
 		const std::filesystem::path& projectDirectory, std::string& error, std::string* nameOut)
 	{
 		if (projectDirectory.empty())
@@ -324,17 +694,12 @@ namespace Rune
 			*nameOut = name;
 
 		const std::filesystem::path assetsFolder = projectDirectory / "Assets";
-		std::error_code ec;
-		std::filesystem::create_directories(assetsFolder, ec);
-		if (ec)
-		{
-			error = "Failed to create folder '" + assetsFolder.string() + "': " + ec.message();
+		if (!ProjectDirectoriesEnsure(projectDirectory, error))
 			return false;
-		}
 
 		ProjectFile manifest;
 		manifest.Name = name;
-		manifest.Scene = "scene.rune";
+		manifest.Scene = ProjectDefaultScenePath;
 		std::set<std::string> usedPaths;
 
 		// Copies one source file into Assets under a unique relative path and
@@ -432,6 +797,25 @@ namespace Rune
 			const ModelAsset* model = assets.ModelTryGet(id);
 			if (model)
 			{
+				for (std::uint32_t skeletonIndex = 0; skeletonIndex < model->skeletonIds.size(); ++skeletonIndex)
+				{
+					const SkeletonAsset* skeleton = assets.SkeletonTryGet(model->skeletonIds[skeletonIndex]);
+					if (!skeleton)
+						continue;
+					for (std::size_t boneIndex = 0; boneIndex < skeleton->joints.size(); ++boneIndex)
+					{
+						const SkeletonJoint& joint = skeleton->joints[boneIndex];
+						if (!joint.reparented)
+							continue;
+						ProjectSkeletonBoneEntry entry;
+						entry.Model = id;
+						entry.SkeletonIndex = skeletonIndex;
+						entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+						entry.ParentIndex = joint.parent;
+						entry.LocalOffset = joint.localOffset;
+						manifest.SkeletonBones.push_back(entry);
+					}
+				}
 				for (std::uint32_t i = 0; i < model->materialIds.size(); ++i)
 					manifest.Materials.push_back(ProjectOwnedAssetEntry{ model->materialIds[i], id, i });
 				for (std::uint32_t i = 0; i < model->animationIds.size(); ++i)
@@ -454,14 +838,34 @@ namespace Rune
 			manifest.Textures.push_back(std::move(entry));
 		}
 
-		if (!WriteTextFile(projectDirectory / "scene.rune", scene.SaveToString(), error))
+		// Lua scripts are shipped as plain .lua files under Assets/Scripts; the
+		// manifest maps session script ids to those relative paths. Every loaded
+		// script ships so unattached editor scripts are kept too.
+		for (const ScriptAsset& script : assets.ScriptsGet())
+		{
+			if (!script.Alive)
+				continue;
+			const std::string stem = ScriptFileStemGet(script.Name);
+			std::filesystem::path relative = std::filesystem::path("Scripts") / (stem + ".lua");
+			for (int suffix = 2; !usedPaths.insert(LowerString(relative.generic_string())).second; ++suffix)
+				relative = std::filesystem::path("Scripts") / (stem + "_" + std::to_string(suffix) + ".lua");
+			std::string writeError;
+			if (!assets.ScriptSaveToFile(script.Id, assetsFolder / relative, writeError))
+			{
+				error = "Failed to save script '" + script.Name + "': " + writeError;
+				return false;
+			}
+			manifest.Scripts.push_back(ProjectScriptEntry{ script.Id, relative.generic_string() });
+		}
+
+		if (!WriteTextFile(projectDirectory / ProjectDefaultScenePath, scene.SaveToString(), error))
 			return false;
 		if (!ProjectFileWrite(projectDirectory, manifest, error))
 			return false;
 
-		RUNE_INFO("Saved project '{}' to {} ({} models, {} textures, {} materials, {} animations)",
+		RUNE_INFO("Saved project '{}' to {} ({} models, {} textures, {} scripts, {} materials, {} animations)",
 			name, projectDirectory.string(), manifest.Models.size(), manifest.Textures.size(),
-			manifest.Materials.size(), manifest.Animations.size());
+			manifest.Scripts.size(), manifest.Materials.size(), manifest.Animations.size());
 		return true;
 	}
 
@@ -477,11 +881,15 @@ namespace Rune
 			error = "Project assets folder is missing: " + assetsFolder.string();
 			return false;
 		}
+		// Scripts belong to the project; drop any scripts loaded from a previous
+		// project before importing this project's Assets/Scripts set.
+		assets.ScriptsClear();
 
 		std::unordered_map<AssetId, AssetId> modelRemap;
 		std::unordered_map<AssetId, AssetId> textureRemap;
 		std::unordered_map<AssetId, AssetId> materialRemap;
 		std::unordered_map<AssetId, AssetId> animationRemap;
+		std::unordered_map<AssetId, AssetId> scriptRemap;
 
 		for (const ProjectModelEntry& entry : project.Models)
 		{
@@ -493,6 +901,8 @@ namespace Rune
 			}
 			modelRemap[entry.Id] = loaded;
 		}
+		if (!RestoreSkeletonBoneEdits(assets, project, modelRemap, error))
+			return false;
 		for (const ProjectTextureEntry& entry : project.Textures)
 		{
 			const AssetId loaded = assets.TextureLoad(entry.Path);
@@ -525,6 +935,17 @@ namespace Rune
 			const ModelAsset* model = newModel != INVALID_ASSET_ID ? assets.ModelTryGet(newModel) : nullptr;
 			if (model && entry.Index < model->animationIds.size())
 				animationRemap[entry.Id] = model->animationIds[entry.Index];
+		}
+		for (const ProjectScriptEntry& entry : project.Scripts)
+		{
+			const std::filesystem::path scriptPath = assetsFolder / entry.Path;
+			const AssetId loaded = assets.ScriptLoadFromFile(scriptPath);
+			if (loaded == INVALID_ASSET_ID)
+			{
+				error = "Failed to load script '" + scriptPath.string() + "'";
+				return false;
+			}
+			scriptRemap[entry.Id] = loaded;
 		}
 
 		const std::filesystem::path scenePath = projectDirectory / project.Scene;
@@ -582,10 +1003,32 @@ namespace Rune
 						RUNE_WARN("Project '{}': animation #{} not found, using the mesh's primary clip", project.Name, oldAnimation);
 				}
 			}
+			if (auto* scripts = registry.TryGet<ScriptComponent>(entity))
+			{
+				for (auto it = scripts->Scripts.begin(); it != scripts->Scripts.end();)
+				{
+					if (*it == INVALID_ASSET_ID)
+					{
+						++it;
+						continue;
+					}
+					const auto found = scriptRemap.find(*it);
+					if (found == scriptRemap.end())
+					{
+						RUNE_WARN("Project '{}': dropping script #{} not in manifest", project.Name, *it);
+						it = scripts->Scripts.erase(it);
+					}
+					else
+					{
+						*it = found->second;
+						++it;
+					}
+				}
+			}
 		});
 
-		RUNE_INFO("Project '{}' loaded: {} model(s), {} texture(s), scene '{}'",
-			project.Name, project.Models.size(), project.Textures.size(), project.Scene);
+		RUNE_INFO("Project '{}' loaded: {} model(s), {} texture(s), {} script(s), scene '{}'",
+			project.Name, project.Models.size(), project.Textures.size(), project.Scripts.size(), project.Scene);
 		return true;
 	}
 }

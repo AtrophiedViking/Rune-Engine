@@ -11,12 +11,20 @@
 
 #define RUNE_LOGGER "Rune"
 
-#define RUNE_TRACE(...) if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->trace(__VA_ARGS__);}
-#define RUNE_INFO(...)  if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->info(__VA_ARGS__);}
-#define RUNE_DEBUG(...) if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->debug(__VA_ARGS__);}
-#define RUNE_WARN(...)  if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->warn(__VA_ARGS__);}
-#define RUNE_ERROR(...) if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->error(__VA_ARGS__);}
-#define RUNE_FATAL(...) if(spdlog::get(RUNE_LOGGER)) {spdlog::get(RUNE_LOGGER)->critical(__VA_ARGS__);}
+namespace Rune
+{
+	// Returns the engine's registered spdlog logger so client/editor and project
+	// modules share the engine console sink even when compiled into separate
+	// shared libraries. Implemented in the engine (Core).
+	std::shared_ptr<spdlog::logger> LoggerHandleGet();
+}
+
+#define RUNE_TRACE(...) if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->trace(__VA_ARGS__); }
+#define RUNE_INFO(...)  if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->info(__VA_ARGS__); }
+#define RUNE_DEBUG(...) if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->debug(__VA_ARGS__); }
+#define RUNE_WARN(...)  if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->warn(__VA_ARGS__); }
+#define RUNE_ERROR(...) if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->error(__VA_ARGS__); }
+#define RUNE_FATAL(...) if(auto runeLog = Rune::LoggerHandleGet()) { runeLog->critical(__VA_ARGS__); }
 
 #ifndef RELEASE
 #define RUNE_ASSERT(x, msg) if ((x)){} else { RUNE_FATAL("Assertion Failed: {}\n\t\t\t  {}\t\t\t  in file: {}\n\t\t\t  on line: {}", #x, msg,__FILE__,__LINE__); auto arg = getchar(); if(arg != NULL){ std::abort();}}
