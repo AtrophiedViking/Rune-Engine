@@ -12,6 +12,7 @@
 #include "imgui_internal.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -29,10 +30,9 @@ void ClientLayer::RenderMenuBar()
 		{
 			m_History.Begin(m_Scene, m_SelectedEntity);
 			CreateDefaultScene();
+			SelectFirstEntity();
 			m_History.Commit(m_Scene, m_SelectedEntity);
-			m_ProjectDirectory.clear();
-			m_ProjectName.clear();
-			RUNE_INFO("Created new scene");
+			RUNE_INFO("Created new scene in project '{}'", m_ProjectName);
 		}
 		ImGui::Separator();
 		if (ImGui::MenuItem("Open Project...", "Ctrl+O"))
@@ -98,6 +98,9 @@ void ClientLayer::RenderMenuBar()
 			}
 			ImGui::EndMenu();
 		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Gameplay Source (C++)"))
+			OpenGameplaySource();
 		ImGui::EndMenu();
 	}
 
@@ -111,6 +114,8 @@ void ClientLayer::RenderMenuBar()
 		ImGui::MenuItem("Physics", nullptr, &m_ShowPhysicsPanel);
 		ImGui::MenuItem("Console", nullptr, &m_ShowConsole);
 		ImGui::MenuItem("Asset Drawer", nullptr, &m_ShowAssetDrawer);
+		ImGui::MenuItem("Script Editor", nullptr, &m_ShowScriptEditor);
+		ImGui::MenuItem("Node Editor", nullptr, &m_ShowNodeEditor);
 		ImGui::MenuItem("Transform Gizmo", nullptr, &m_ShowGizmo);
 		ImGui::PopItemFlag();
 		ImGui::Separator();
@@ -237,9 +242,11 @@ namespace
 	constexpr unsigned LayoutBitInspector = 1u << 2;
 	constexpr unsigned LayoutBitConsole = 1u << 3;
 	constexpr unsigned LayoutBitAssetDrawer = 1u << 4;
+	constexpr unsigned LayoutBitScriptEditor = 1u << 5;
+	constexpr unsigned LayoutBitNodeEditor = 1u << 6;
 	constexpr unsigned LayoutBitPhysics = 1u << 9;
 	constexpr unsigned LayoutBitAll = LayoutBitSceneGraph | LayoutBitViewport | LayoutBitInspector |
-		LayoutBitConsole | LayoutBitAssetDrawer | LayoutBitPhysics;
+		LayoutBitConsole | LayoutBitAssetDrawer | LayoutBitScriptEditor | LayoutBitNodeEditor | LayoutBitPhysics;
 
 	std::string TrimLayoutText(const std::string& text)
 	{
@@ -269,6 +276,8 @@ unsigned ClientLayer::LayoutVisibilityMaskGet() const
 		(m_ShowInspector ? LayoutBitInspector : 0u) |
 		(m_ShowConsole ? LayoutBitConsole : 0u) |
 		(m_ShowAssetDrawer ? LayoutBitAssetDrawer : 0u) |
+		(m_ShowScriptEditor ? LayoutBitScriptEditor : 0u) |
+		(m_ShowNodeEditor ? LayoutBitNodeEditor : 0u) |
 		(m_ShowPhysicsPanel ? LayoutBitPhysics : 0u);
 }
 
@@ -279,11 +288,15 @@ void ClientLayer::LayoutVisibilityApply(unsigned mask)
 	m_ShowInspector = (mask & LayoutBitInspector) != 0;
 	m_ShowConsole = (mask & LayoutBitConsole) != 0;
 	m_ShowAssetDrawer = (mask & LayoutBitAssetDrawer) != 0;
+	m_ShowScriptEditor = (mask & LayoutBitScriptEditor) != 0;
+	m_ShowNodeEditor = (mask & LayoutBitNodeEditor) != 0;
 	m_ShowPhysicsPanel = (mask & LayoutBitPhysics) != 0;
 }
 
 std::string ClientLayer::LayoutsFilePathGet() const
 {
+	if (!m_ProjectDirectory.empty())
+		return (Rune::ProjectLayoutsDirectoryGet(m_ProjectDirectory) / "imgui.layouts").string();
 	std::string layoutFile = "imgui.ini";
 	if (GetOwner())
 	{
@@ -389,7 +402,8 @@ void ClientLayer::LoadLayouts()
 		Layout scene;
 		scene.Id = 0;
 		scene.Name = "Scene";
-		scene.VisibilityMask = LayoutBitSceneGraph | LayoutBitViewport | LayoutBitInspector | LayoutBitConsole | LayoutBitAssetDrawer;
+		scene.VisibilityMask = LayoutBitSceneGraph | LayoutBitViewport | LayoutBitInspector | LayoutBitConsole |
+			LayoutBitAssetDrawer | LayoutBitScriptEditor | LayoutBitNodeEditor;
 		saved.push_back(scene);
 		Layout animation;
 		animation.Id = 1;
@@ -416,10 +430,15 @@ void ClientLayer::SaveLayouts()
 {
 	if (m_Layouts.empty())
 		return;
-	std::ofstream out(LayoutsFilePathGet(), std::ios::trunc);
+	const std::string path = LayoutsFilePathGet();
+	std::error_code ec;
+	const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+	if (!parent.empty())
+		std::filesystem::create_directories(parent, ec);
+	std::ofstream out(path, std::ios::trunc);
 	if (!out)
 	{
-		RUNE_WARN("Failed to save layouts to {}", LayoutsFilePathGet());
+		RUNE_WARN("Failed to save layouts to {}", path);
 		return;
 	}
 	out << "NextId=" << m_NextLayoutId << "\n";
@@ -567,7 +586,23 @@ void ClientLayer::EnsurePanelsInDockSpace()
 		{ "Inspector", m_ShowInspector },
 		{ "Console", m_ShowConsole },
 		{ "Asset Drawer", m_ShowAssetDrawer },
+		{ "Script Editor", m_ShowScriptEditor },
+		{ "Node Editor", m_ShowNodeEditor },
 		{ "Physics", m_ShowPhysicsPanel },
+	};
+	std::function<ImGuiDockNode*(ImGuiDockNode*, const char*)> findNodeWithWindow =
+		[&](ImGuiDockNode* node, const char* windowName) -> ImGuiDockNode*
+	{
+		if (!node)
+			return nullptr;
+		for (int w = 0; w < node->Windows.Size; ++w)
+		{
+			if (node->Windows[w] && std::strcmp(node->Windows[w]->Name, windowName) == 0)
+				return node;
+		}
+		if (ImGuiDockNode* found = findNodeWithWindow(node->ChildNodes[0], windowName))
+			return found;
+		return findNodeWithWindow(node->ChildNodes[1], windowName);
 	};
 	bool docked = false;
 	for (const PanelInfo& panel : panels)
@@ -582,13 +617,19 @@ void ClientLayer::EnsurePanelsInDockSpace()
 		ImGuiDockNode* node = windowDockId != 0 ? ImGui::DockBuilderGetNode(windowDockId) : nullptr;
 		if (node && ImGui::DockNodeGetRootNode(node) == root)
 			continue;
-		// Panel is not part of this layout's dock tree (e.g. it belongs to
-		// another layout): dock it alongside the central node so it does not
-		// pop up as a floating window.
-		ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockSpaceId);
-		if (!central)
-			central = root;
-		ImGui::DockBuilderDockWindow(panel.Name, central->ID);
+		// Panel is not part of this layout's dock tree (e.g. it was never shown
+		// in this layout): attach it to the bottom tab group when one exists,
+		// otherwise the right column or the central node.
+		ImGuiDockNode* target = findNodeWithWindow(root, "Console");
+		if (!target)
+			target = findNodeWithWindow(root, "Asset Drawer");
+		if (!target)
+			target = findNodeWithWindow(root, "Inspector");
+		if (!target)
+			target = ImGui::DockBuilderGetCentralNode(dockSpaceId);
+		if (!target)
+			target = root;
+		ImGui::DockBuilderDockWindow(panel.Name, target->ID);
 		docked = true;
 	}
 	if (docked)
@@ -699,6 +740,8 @@ void ClientLayer::ApplyWorkspaceDefaults(size_t layoutIndex)
 	m_ShowInspector = true;
 	m_ShowSceneGraph = true;
 	m_ShowAssetDrawer = true;
+	m_ShowScriptEditor = true;
+	m_ShowNodeEditor = true;
 	m_ShowGizmo = true;
 	m_ShowPhysicsPanel = false;
 	const bool animation = layoutIndex < m_Layouts.size() && m_Layouts[layoutIndex].Id == 1;
@@ -846,7 +889,7 @@ void ClientLayer::BuildWorkspaceLayout(size_t layoutIndex, bool force)
 	const float rightRatio = animation ? 0.34f : 0.32f;
 	const float bottomRatio = animation ? 0.42f : 0.28f;
 	const bool rightLowerVisible = m_ShowPhysicsPanel;
-	const bool bottomVisible = m_ShowConsole || m_ShowAssetDrawer;
+	const bool bottomVisible = m_ShowConsole || m_ShowAssetDrawer || m_ShowScriptEditor || m_ShowNodeEditor;
 
 	ImGui::DockBuilderRemoveNode(dockSpaceId);
 	ImGui::DockBuilderAddNode(dockSpaceId, ImGuiDockNodeFlags_DockSpace);
@@ -893,6 +936,10 @@ void ClientLayer::BuildWorkspaceLayout(size_t layoutIndex, bool force)
 				ImGui::DockBuilderDockWindow("Console", bottomNode);
 			if (m_ShowAssetDrawer)
 				ImGui::DockBuilderDockWindow("Asset Drawer", bottomNode);
+			if (m_ShowScriptEditor)
+				ImGui::DockBuilderDockWindow("Script Editor", bottomNode);
+			if (m_ShowNodeEditor)
+				ImGui::DockBuilderDockWindow("Node Editor", bottomNode);
 		}
 
 		ImGui::DockBuilderDockWindow("Viewport", viewportNode);
@@ -909,6 +956,10 @@ void ClientLayer::BuildWorkspaceLayout(size_t layoutIndex, bool force)
 			ImGui::DockBuilderDockWindow("Console", dockSpaceId);
 		if (m_ShowAssetDrawer)
 			ImGui::DockBuilderDockWindow("Asset Drawer", dockSpaceId);
+		if (m_ShowScriptEditor)
+			ImGui::DockBuilderDockWindow("Script Editor", dockSpaceId);
+		if (m_ShowNodeEditor)
+			ImGui::DockBuilderDockWindow("Node Editor", dockSpaceId);
 	}
 	ImGui::DockBuilderFinish(dockSpaceId);
 }
@@ -919,29 +970,18 @@ void ClientLayer::OpenProject()
 	if (!Rune::FolderDialogPick(picked))
 		return;
 
-	if (m_IsPlaying)
-		StopScene();
-
-	m_History.Begin(m_Scene, m_SelectedEntity);
-	Rune::ProjectFile project;
 	std::string error;
-	if (!Rune::ProjectLoad(picked, project, m_Scene, Rune::Application::Get().AssetRegistryGet(), error))
+	if (!Rune::ProjectFileExists(picked))
 	{
-		m_History.Cancel();
+		RUNE_ERROR("No {} found in '{}'", Rune::ProjectFileName, picked.string());
+		return;
+	}
+	if (!LoadProjectFromDirectory(picked, error))
+	{
 		RUNE_ERROR("Failed to open project '{}': {}", picked.string(), error);
 		return;
 	}
-
-	m_SelectedEntity = Rune::InvalidEntityId;
-	ClearPhysicsSelection();
-	SelectFirstEntity();
-	if (m_PhysicsWorld)
-		m_PhysicsWorld->Rebuild(m_Scene);
-	m_History.Commit(m_Scene, m_SelectedEntity);
-	m_ProjectDirectory = picked;
-	m_ProjectName = project.Name;
-	m_FocusViewportRequested = true;
-	RUNE_INFO("Opened project '{}' from {}", m_ProjectName, picked.string());
+	RUNE_INFO("Opened project '{}' from {}", m_ProjectName, m_ProjectDirectory.string());
 }
 
 void ClientLayer::SaveProject(bool saveAs)
@@ -962,7 +1002,21 @@ void ClientLayer::SaveProject(bool saveAs)
 		RUNE_ERROR("Failed to save project to '{}': {}", directory.string(), error);
 		return;
 	}
-	m_ProjectDirectory = directory;
+
+	std::error_code ec;
+	const std::filesystem::path canonical = std::filesystem::weakly_canonical(directory, ec);
+	const std::filesystem::path savedDirectory = ec ? directory.lexically_normal() : canonical;
+	const bool changedProject = m_ProjectDirectory.empty() || savedDirectory != m_ProjectDirectory;
+	m_ProjectDirectory = savedDirectory;
 	m_ProjectName = name;
+	if (changedProject)
+	{
+		// Reload the freshly saved project so models, scripts and layouts all
+		// resolve against the new project folder.
+		std::string reloadError;
+		if (!LoadProjectFromDirectory(savedDirectory, reloadError))
+			RUNE_WARN("Project saved to '{}' but reload failed: {}", savedDirectory.string(), reloadError);
+	}
+	RUNE_INFO("Saved project '{}' to {}", m_ProjectName, m_ProjectDirectory.string());
 }
 

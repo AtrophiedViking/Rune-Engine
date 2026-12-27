@@ -13,26 +13,20 @@ project "Client"
 	  -- Include
       "../Core/Source",
       "../Core/Platform/Client",
-      "../vendor/GameNetworkingSockets/include",
-      "../vendor/glm",
-      "$(VULKAN_SDK)/Include",
-      "../vendor/glfw/include",
+      "../Vendor/GameNetworkingSockets/include",
+      "../Vendor/glm",
+      "../Vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/imgui/backends",
       "../Vendor/ImGuizmo",
+      "../Vendor/TextEditor",
       "../Vendor/VMA/include",
-   }
-   
-   libdirs
-   {
-      "$(VULKAN_SDK)/Lib"
    }
 
    links
    {
     "Core",
-    "vulkan-1",
    }
     
    defines
@@ -48,9 +42,13 @@ project "Client"
        systemversion "latest"
        defines { "PLATFORM_WINDOWS", "_GLFW_WIN32", "_CRT_SECURE_NO_WARNINGS" }
        buildoptions { "/utf-8" }
+       includedirs { "$(VULKAN_SDK)/Include" }
+       libdirs { "$(VULKAN_SDK)/Lib" }
+       links { "vulkan-1" }
 
       postbuildcommands 
 	  {
+	    'if exist "%{cfg.targetdir}\\..\\Core\\Core.dll" copy /Y "%{cfg.targetdir}\\..\\Core\\Core.dll" "%{cfg.targetdir}\\" > nul',
 	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" "%{cfg.targetdir}" > nul',
 	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" "%{cfg.targetdir}" > nul',
 		'{MKDIR} "%{cfg.targetdir}\\Shaders"',
@@ -76,6 +74,15 @@ project "Client"
 		'{COPY} "..\\Shaders\\MeshPBRFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
 		'{COPY} "..\\Shaders\\MeshFullBSDFFragmentTransparent.spv" "%{cfg.targetdir}\\Shaders"',
 	  }
+
+   filter "system:linux"
+       defines { "PLATFORM_LINUX" }
+       links { "vulkan" }
+       postbuildcommands
+       {
+          'mkdir -p "%{cfg.targetdir}/Shaders"',
+          'cp -f "' .. path.getabsolute("../Shaders") .. '/"*.spv "%{cfg.targetdir}/Shaders/"',
+       }
 
    filter { "system:windows", "configurations:Release or Dist" }
        kind "WindowedApp"

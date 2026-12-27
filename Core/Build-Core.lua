@@ -1,5 +1,5 @@
 project "Core"
-   kind "StaticLib"
+   kind "SharedLib"
    language "C++"
    cppdialect "C++latest"
    targetdir "Binaries/%{cfg.buildcfg}"
@@ -11,7 +11,9 @@ project "Core"
         "../Vendor/imgui/imgui.cpp", "../Vendor/imgui/imgui_demo.cpp", "../Vendor/imgui/imgui_draw.cpp",
         "../Vendor/imgui/imgui_tables.cpp", "../Vendor/imgui/imgui_widgets.cpp",
         "../Vendor/imgui/backends/imgui_impl_glfw.cpp", "../Vendor/imgui/backends/imgui_impl_vulkan.cpp",
-        "../Vendor/ImGuizmo/ImGuizmo.cpp"}
+        "../Vendor/ImGuizmo/ImGuizmo.cpp",
+        "../Vendor/TextEditor/TextEditor.cpp", "../Vendor/TextEditor/TextEditor.h",
+        "../Vendor/lua/*.c", "../Vendor/sol2/include/sol/sol.hpp"}
 
    includedirs
    {
@@ -21,16 +23,18 @@ project "Core"
       "../Vendor/GameNetworkingSockets/include",
       "../Vendor",
       "../Vendor/glm",
-      "$(VULKAN_SDK)/Include",
       "../Vendor/glfw/include",
       "../Vendor/spdlog/include",
       "../Vendor/imgui",
       "../Vendor/imgui/backends",
       "../Vendor/ImGuizmo",
+      "../Vendor/TextEditor",
       "../Vendor/VMA/include",
       "../Vendor/fastgltf/include",
       "../Vendor/simdjson/include",
-      "../Vendor/JoltPhysics"
+      "../Vendor/JoltPhysics",
+      "../Vendor/lua",
+      "../Vendor/sol2/include"
    }
 
    links
@@ -49,19 +53,27 @@ project "Core"
        systemversion "latest"
        defines { "PLATFORM_WINDOWS", "_GLFW_WIN32", "_CRT_SECURE_NO_WARNINGS" }
        buildoptions { "/utf-8" }
+       includedirs { "$(VULKAN_SDK)/Include" }
+       libdirs { "$(VULKAN_SDK)/Lib" }
+       links { "vulkan-1" }
+       prelinkcommands
+       {
+          'powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)BuildScripts\\Generate-MsvcExports.ps1" -ObjDir "$(IntDir)." -DumpbinDir "$(VCToolsInstallDir)bin\\Hostx64\\x64\\dumpbin.exe" -ItemsLog "$(IntDir)Core.tlog\\Cl.items.tlog" -Output "$(IntDir)Core.exports.def"',
+       }
+       linkoptions { '/DEF:"$(IntDir)Core.exports.def"' }
 
       files
       {
-         "../Vendor/GLFW/src/win32_init.c",
-         "../Vendor/GLFW/src/win32_joystick.c",
-         "../Vendor/GLFW/src/win32_module.c",
-         "../Vendor/GLFW/src/win32_monitor.c",
-         "../Vendor/GLFW/src/win32_time.c",
-         "../Vendor/GLFW/src/win32_thread.c",
-         "../Vendor/GLFW/src/win32_window.c",
-         "../Vendor/GLFW/src/wgl_context.c",
-         "../Vendor/GLFW/src/egl_context.c",
-         "../Vendor/GLFW/src/osmesa_context.c"
+         "../Vendor/glfw/src/win32_init.c",
+         "../Vendor/glfw/src/win32_joystick.c",
+         "../Vendor/glfw/src/win32_module.c",
+         "../Vendor/glfw/src/win32_monitor.c",
+         "../Vendor/glfw/src/win32_time.c",
+         "../Vendor/glfw/src/win32_thread.c",
+         "../Vendor/glfw/src/win32_window.c",
+         "../Vendor/glfw/src/wgl_context.c",
+         "../Vendor/glfw/src/egl_context.c",
+         "../Vendor/glfw/src/osmesa_context.c"
       }
 
       postbuildcommands 
@@ -69,6 +81,27 @@ project "Core"
 	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\GameNetworkingSockets.dll" "%{cfg.targetdir}" > nul',
 	    'if exist "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" copy /Y "..\\vendor\\GameNetworkingSockets\\bin\\%{cfg.system}\\%{cfg.buildcfg}\\libcrypto-3-x64.dll" "%{cfg.targetdir}" > nul',
 	  }
+
+   filter "system:linux"
+       defines { "PLATFORM_LINUX", "_GLFW_X11", "_DEFAULT_SOURCE" }
+       includedirs { "../Vendor/glfw/src" }
+       links { "vulkan" }
+
+      files
+      {
+         "../Vendor/glfw/src/egl_context.c",
+         "../Vendor/glfw/src/osmesa_context.c",
+         "../Vendor/glfw/src/x11_init.c",
+         "../Vendor/glfw/src/x11_monitor.c",
+         "../Vendor/glfw/src/x11_window.c",
+         "../Vendor/glfw/src/xkb_unicode.c",
+         "../Vendor/glfw/src/glx_context.c",
+         "../Vendor/glfw/src/linux_joystick.c",
+         "../Vendor/glfw/src/posix_time.c",
+         "../Vendor/glfw/src/posix_thread.c",
+         "../Vendor/glfw/src/posix_module.c",
+         "../Vendor/glfw/src/posix_poll.c"
+      }
 
    filter { "system:windows", "configurations:Debug" }
        postbuildcommands
