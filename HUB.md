@@ -14,10 +14,10 @@ Vendor\Binaries\Premake\Windows\premake5.exe vs2022 --file=Build-Basic-Applicati
 msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
 
 # Launcher / editor / player entry point
-.\Binaries\windows-x86_64\Debug\Client\Client.exe
+.\Binaries\windows-x86_64\Debug\rune\rune.exe
 
 # Optional: start directly in the standalone player for a project
-.\Binaries\windows-x86_64\Debug\Client\Client.exe --project C:\path\to\MyProject
+.\Binaries\windows-x86_64\Debug\rune\rune.exe --project C:\path\to\MyProject
 ```
 
 Visual Studio generation requires the **Vulkan SDK** (`VULKAN_SDK` set) and a Visual Studio installation providing the C++ desktop workload and the toolset configured in `Build-Basic-Application.lua`.
@@ -37,14 +37,14 @@ Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Application
 make -C build/gmake2 config=debug
 
 # Run
-./Binaries/linux-x86_64/Debug/Client/Client
+./Binaries/linux-x86_64/Debug/rune/rune
 ```
 
 The Linux folder picker tries GTK 3 (`GtkFileChooserNative`) first via runtime `dlopen`, then falls back to `zenity`, `kdialog` or `yad`. Install `libgtk-3-0` or at least one helper to ensure a picker backend is available. A Vulkan driver/ICD is required at runtime.
 
 ### First Editor Session
 
-1. Start `Client.exe`. The **Rune Engine Launcher** opens.
+1. Start `rune.exe`. The **Rune Engine Launcher** opens.
 2. Create a project under a name and location (default location: `~/RuneProjects`), or open an existing folder containing `project.rune`.
 3. The editor opens with the starter scene. Add models from the **Asset Drawer**, select entities in the **Scene Graph**, and edit them in the **Inspector**.
 4. To add C++ gameplay, open **Script Editor**, switch to **C++ Gameplay**, edit `Source/Gameplay.cpp`, and press **Build Gameplay**. The module is written to `<project>/Build/` and hot-reloaded by the editor.
@@ -60,7 +60,7 @@ Rune-Engine/
     Source/            cross-platform core: Application, Window, Layer, events, logging, platform helpers
     Platform/Client/   client systems: renderer, ECS/scene, assets, physics, animation, GUI, scripting
     Platform/Server/   reserved headless-server code
-  Client/              launcher, editor and player executable (links Core)
+  Client/              rune executable sources: launcher, editor and player (links Core)
   Server/              headless server target (currently a stub)
   Shaders/             GLSL sources and precompiled .spv modules
   Vendor/              bundled third-party libraries
@@ -70,12 +70,12 @@ Rune-Engine/
 | Component | Location | Purpose |
 |-----------|----------|---------|
 | Core | `Core/` | Shared engine library: application/window/layer, Vulkan renderer, ECS/scene, assets, physics, scripting, GUI |
-| Client | `Client/` | Single launcher/editor/player executable linking Core |
+| rune | `Client/` | Single launcher/editor/player executable linking Core |
 | Server | `Server/` + `Core/Platform/Server/` | Headless target placeholder; not yet implemented |
-| Shaders | `Shaders/` | GLSL shader sources plus checked-in compiled `.spv` binaries copied beside `Client` |
+| Shaders | `Shaders/` | GLSL shader sources plus checked-in compiled `.spv` binaries copied beside `rune` |
 | BuildScripts | `BuildScripts/` | Premake setup scripts, Linux setup, MSVC export generation |
 
-The engine is compiled once into a shared library under `Binaries/<platform>/<Config>/Core/`. `Client` links the engine import library and receives `Core.dll` next to the executable; on Linux it links `libCore.so`. Windows export tables are generated pre-link by `BuildScripts/Generate-MsvcExports.ps1` and include engine `Rune` APIs plus bundled ImGui, ImGuizmo, TextEditor, GLFW, Jolt and Lua symbols.
+The engine is compiled once into a shared library under `Binaries/<platform>/<Config>/Core/`. `rune` links the engine import library and receives `Core.dll` next to the executable; on Linux it links `libCore.so`. Windows export tables are generated pre-link by `BuildScripts/Generate-MsvcExports.ps1` and include engine `Rune` APIs plus bundled ImGui, ImGuizmo, TextEditor, GLFW, Jolt and Lua symbols.
 
 ## Build Commands
 
@@ -93,7 +93,7 @@ Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Application
 make -C build/gmake2 config=debug
 ```
 
-Configurations are `Debug`, `Release` and `Dist`. Outputs go to `Binaries/<system>-x86_64/<Config>/`; shader `.spv` files are copied into `<Config>/Client/Shaders/`. Generated solutions, Makefiles, object files and binaries are gitignored.
+Configurations are `Debug`, `Release` and `Dist`. Outputs go to `Binaries/<system>-x86_64/<Config>/` (`Core/` for the engine library, `rune/` for the executable); shader `.spv` files are copied into `<Config>/rune/Shaders/`. Generated solutions, Makefiles, object files and binaries are gitignored.
 
 ### Server Workspace
 
@@ -120,7 +120,7 @@ The module is compiled against engine include directories and linked against `Co
 ## Architecture at a Glance
 
 - **Core library** — `Application` owns the `Renderer`, asset registry and window list; each `Window` owns a GLFW/Vulkan surface, swapchain, ImGui context and ordered `Layer` stack.
-- **Client modes** — one `Client` executable selects its mode from arguments/presence of `project.rune`: launcher (`LauncherLayer`), editor (`ClientLayer`), or standalone player (`GameLayer`).
+- **Client modes** — one `rune` executable selects its mode from arguments/presence of `project.rune`: launcher (`LauncherLayer`), editor (`ClientLayer`), or standalone player (`GameLayer`).
 - **Editor** — ImGui docking layout with Scene Graph, Viewport, Inspector, Physics, Console, Asset Drawer, Script Editor and Node Editor, organized into `Scene` and `Animation` workspaces.
 - **Data** — sparse-set ECS registry and `Scene` hierarchy; readable text serialization (`RuneScene 1`); JSON/comment node-graph headers; `RuneProject 1` project manifest with asset remapping.
 - **Rendering** — client-only Vulkan renderer: offscreen viewport target, directional shadow map, depth prepass, SSAO, sky/IBL, opaque lit pass (`Unlit`, `Lambert`, `Blinn-Phong`, `PBR`, `Full BSDF`), optional screen-space GI/reflections, transparent/transmissive pass with refraction snapshots, and physics debug wireframes.
@@ -160,7 +160,7 @@ MyProject/
   Build/                # generated gameplay module (Gameplay.dll / libGameplay.so)
 ```
 
-- `Client.exe --project <folder>` opens the standalone player for any project folder. A shipped project with `project.rune` next to `Client.exe` starts directly as a player.
+- `rune.exe --project <folder>` opens the standalone player for any project folder. A shipped project with `project.rune` next to `rune.exe` starts directly as a player.
 - Launcher **Open Project** validates `project.rune` and the manifest's scene path; **Create Project** writes the starter scene, gameplay source and folder layout.
 - The editor **File** menu keeps New Scene, Open Project, Save Project, Save Project As and Exit scoped to the active project. Switching projects swaps the asset root, loaded scripts and layout files.
 - `ProjectSave` writes only scene-referenced models and textures (plus all loaded scripts), copies required source files/sidecars into `Assets/`, records ownership so scene asset IDs can be remapped on load, and persists skeleton bone reparent edits.

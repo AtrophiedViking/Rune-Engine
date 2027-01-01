@@ -1,6 +1,6 @@
 # Rune Engine
 
-Rune Engine is a Vulkan-based game engine, editor and runtime written in modern C++. It targets Windows and Linux and is organized around a shared engine library (`Core`) with a single `Client` executable that serves as launcher, editor and standalone player.
+Rune Engine is a Vulkan-based game engine, editor and runtime written in modern C++. It targets Windows and Linux and is organized around a shared engine library (`Core`) with a single `rune` executable that serves as launcher, editor and standalone player.
 
 ## Highlights
 
@@ -25,7 +25,7 @@ git submodule update --init --recursive
 
 Vendor\Binaries\Premake\Windows\premake5.exe vs2022 --file=Build-Basic-Application.lua
 msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
-.\Binaries\windows-x86_64\Debug\Client\Client.exe
+.\Binaries\windows-x86_64\Debug\rune\rune.exe
 ```
 
 ### Linux
@@ -39,13 +39,13 @@ git submodule update --init --recursive
 chmod +x Vendor/Binaries/Premake/Linux/premake5   # if the checkout dropped its execute bit
 Vendor/Binaries/Premake/Linux/premake5 --cc=clang --file=Build-Basic-Application.lua gmake2
 make -C build/gmake2 config=debug
-./Binaries/linux-x86_64/Debug/Client/Client
+./Binaries/linux-x86_64/Debug/rune/rune
 ```
 
 The launcher creates or opens a project folder. After creating a project, use **Script Editor > C++ Gameplay > Build Gameplay** to compile its native gameplay module; the editor hot-reloads it. To launch a project directly as a standalone player:
 
 ```bash
-Client --project <path-to-project-folder>
+rune --project <path-to-project-folder>
 ```
 
 See [Building](docs/BUILDING.md) for prerequisites, configurations, CI and gameplay-module compilation details.

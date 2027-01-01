@@ -44,6 +44,11 @@ Dist/
 .DS_Store
 Thumbs.db
 
+# Local runtime and test scratch
+/Client/imgui.ini
+/Client/scene.rune
+/scene_roundtrip_test.obj
+
 # === Test Artifacts ===
 test-results/
 coverage/

@@ -2,7 +2,7 @@
 workspace "Basic-Application"
    architecture "x64"
    configurations { "Debug", "Release", "Dist" }
-   startproject "Client"
+   startproject "rune"
 
    -- Workspace-wide build options for MSVC
    filter "system:windows"

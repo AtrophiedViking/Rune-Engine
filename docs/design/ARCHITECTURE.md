@@ -4,7 +4,7 @@ This document describes how Rune Engine is structured: module boundaries, startu
 
 ## Guiding Principles
 
-- **One engine library (`Core`)** contains both generic core code and client engine systems. `Client` is a thin launcher/editor/player executable that links `Core`.
+- **One engine library (`Core`)** contains both generic core code and client engine systems. `rune` is a thin launcher/editor/player executable that links `Core`.
 - **Projects are external data.** User scenes, assets, scripts, layouts and gameplay sources live in project folders outside the engine repository. No engine files are copied into projects.
 - **Authoring data vs runtime.** Node graphs are an authoring front-end that generates Lua; there is no separate graph VM. Lua and C++ gameplay share the scene but have separate runtimes.
 - **Main-thread ownership of GPU/ECS/UI state.** Asset uploads, ECS mutation, Vulkan command recording, ImGui and script callbacks happen on the main thread. Background workers only parse files or compile gameplay; uploads are pumped on the main thread.
@@ -14,7 +14,7 @@ This document describes how Rune Engine is structured: module boundaries, startu
 
 ```text
                        ┌──────────────────────────────────────────────┐
-                       │                  Client.exe                  │
+                       │                  rune.exe                  │
                        │  LauncherLayer / ClientLayer / GameLayer     │
                        └───────────────┬──────────────────────────────┘
                                        │ links Core.lib / libCore.so
@@ -45,19 +45,19 @@ This document describes how Rune Engine is structured: module boundaries, startu
 | Module | Kind | Sources | Responsibility |
 |--------|------|---------|----------------|
 | `Core` | Shared library (`Core.dll`/`Core.lib`, `libCore.so`) | `Core/Source/**`, `Core/Platform/Client/**`, bundled vendor code | Application/window/layer/events/logger, platform helpers, Vulkan renderer, ECS/scene, assets, animation, physics, GUI, scripting, project manifest/build helpers |
-| `Client` | Executable | `Client/Source/**` | Launcher, editor panels, player layer, editor integration and UI logic |
+| `rune` | Executable | `Client/Source/**` | Launcher, editor panels, player layer, editor integration and UI logic |
 | `Core-Headless` | Static library | `Core/Source/**`, `Core/Platform/Server/**` | Reserved headless core for the server workspace |
 | `Server` | Executable (stub) | `Server/Source/**` | Placeholder; no entry point or networking yet |
 | Project gameplay | Runtime-loaded shared library | `<project>/Source/**.cpp` | Project-specific native behaviors, compiled by `GameplayBuild` and loaded by `GameplayModule` |
 
-Dependencies between engine modules are compiled into `Core` rather than separate DLLs: fastgltf/simdjson, Jolt Physics, GLFW, ImGui + backends, ImGuizmo, TextEditor, Lua 5.4 and sol2. `Core` on Windows uses a generated `.def` file (`BuildScripts/Generate-MsvcExports.ps1`) to export Rune APIs and bundled symbols; `Client` and project gameplay modules link/import them through `Core`.
+Dependencies between engine modules are compiled into `Core` rather than separate DLLs: fastgltf/simdjson, Jolt Physics, GLFW, ImGui + backends, ImGuizmo, TextEditor, Lua 5.4 and sol2. `Core` on Windows uses a generated `.def` file (`BuildScripts/Generate-MsvcExports.ps1`) to export Rune APIs and bundled symbols; `rune` and project gameplay modules link/import them through `Core`.
 
 ## Startup Modes
 
 `Client/Source/Main.cpp` decides the mode before creating `Application`:
 
 ```text
-Client.exe [--project <folder>]
+rune.exe [--project <folder>]
   │
   ├─ --project <folder> given, or project.rune next to executable?
   │     └─ read manifest; configure window from project.rune (docking off,
@@ -76,7 +76,7 @@ Client.exe [--project <folder>]
 - **Player mode** (`GameLayer`): loads the project synchronously (`ProjectLoad`), disables asset hot reload, initializes physics/Lua/gameplay, immediately begins the Play session, and renders full-window. Escape or closing the window exits.
 - **Menu layer**: `ClientLayer` can open an additional `MenuLayer` window on Escape (800×500) for in-editor menu actions; windows are tracked by `Application`.
 
-Shipped projects launch directly into player mode when `project.rune` sits next to `Client.exe`.
+Shipped projects launch directly into player mode when `project.rune` sits next to `rune.exe`.
 
 ## Application and Frame Loop
 
@@ -197,7 +197,7 @@ In both modes, `PhysicsWorld::Step` runs after script/behavior updates; dynamic 
 - **No automated test target** is checked in. Verification is build-based plus manual editor/player checks.
 - **Asset IDs are session-local** and remapped through the project manifest; they are not global/stable persistent IDs.
 - **Play/Stop restores by serializing the scene**, so runtime-only data not present in the scene format (for example `BoneOverrides`) is discarded on Stop.
-- **One process-global Application/AssetRegistry**; a single Client process runs the launcher/editor/player modes, not multiple independent editor projects simultaneously.
+- **One process-global Application/AssetRegistry**; a single `rune` process runs the launcher/editor/player modes, not multiple independent editor projects simultaneously.
 - **Physics world settings** (gravity, fixed timestep, substeps) and debug visualization settings are runtime/editor-session state, not stored in `project.rune` or `scene.rune`. See [PHYSICS.md](PHYSICS.md).
 
 ---

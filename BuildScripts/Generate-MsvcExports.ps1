@@ -7,7 +7,7 @@ param(
 
 # Generates a linker .def exporting every engine symbol in namespace Rune from
 # Core's object files. Used by the Windows Core SharedLib pre-link step so
-# project modules and the Client can link against the engine import library.
+# project modules and rune can link against the engine import library.
 $ErrorActionPreference = "Stop"
 
 function Resolve-Dumpbin {

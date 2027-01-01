@@ -1,6 +1,6 @@
 # Editor Guide
 
-The editor is the `ClientLayer` opened inside `Client` when a project is selected in the launcher. It uses a docked Dear ImGui workspace (docking build) over an offscreen Vulkan viewport.
+The editor is the `ClientLayer` opened inside `rune` when a project is selected in the launcher. It uses a docked Dear ImGui workspace (docking build) over an offscreen Vulkan viewport.
 
 ## Launcher
 
@@ -14,10 +14,10 @@ For player-only startup and CLI behavior, see [PROJECTS.md](PROJECTS.md).
 
 ### Direct editor launch and QA flags
 
-`Client --project <folder>` launches the standalone player. To open the editor directly without the Launcher:
+`rune --project <folder>` launches the standalone player. To open the editor directly without the Launcher:
 
 ```
-Client --editor --project <folder> [--open-asset <entityName|*>]
+rune --editor --project <folder> [--open-asset <entityName|*>]
        [--asset-bone <boneName>]
        [--asset-tab overview|body|move|input|anim|ik|cam|debug]
        [--asset-layout Asset|Animation|Character]
@@ -253,5 +253,5 @@ The overlay is rebuilt from live ECS collider/constraint settings every frame, s
 - There is no multi-entity selection, copy/paste/prefab system, or asset import wizard; models are imported by placing `.glb`/`.gltf` files in the project assets folder (and optionally sidecars) and loading them through the Asset Drawer.
 - The launcher creates/opens folders only; project renaming/moving is done outside the editor.
 - Play snapshot restoration rebuilds entities from text, so runtime-only component state not serialized (for example `BoneTransformOverride`) is discarded on Stop.
-- **Automated character QA** — run `Client.exe --project <folder> --qa-character smoke --qa-report <file>` to execute a deterministic player simulation (grounding, movement, variable jump/landing, fly-mode hook, drop-through, camera shake, raycast/sphere/capsule/overlap queries, preset round trip, multi-foot IK entry solving, event-graph priority/condition/transition/manual-event/validation/round-trip checks, scene serialization round trip, humanoid validation/cross-skeleton retargeting, generated-clip manifest round trip and input defaults). The process exits non-zero when any check fails.
+- **Automated character QA** — run `rune.exe --project <folder> --qa-character smoke --qa-report <file>` to execute a deterministic player simulation (grounding, movement, variable jump/landing, fly-mode hook, drop-through, camera shake, raycast/sphere/capsule/overlap queries, preset round trip, multi-foot IK entry solving, event-graph priority/condition/transition/manual-event/validation/round-trip checks, scene serialization round trip, humanoid validation/cross-skeleton retargeting, generated-clip manifest round trip and input defaults). The process exits non-zero when any check fails.
 - Constraint handles support translation of Anchor A/Anchor B and rotation of the constraint axis; limits, cone angle, friction and motor settings remain Inspector fields. Retargeting uses the humanoid role maps and bakes a sampled clip (default 30 Hz); non-humanoid or bone-name-only retargeting without role maps is not supported.

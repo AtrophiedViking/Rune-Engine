@@ -1,6 +1,6 @@
 # Building Rune Engine
 
-Rune Engine uses Premake 5 to generate native build files. The main workspace builds the shared engine library (`Core`) and `Client` (launcher, editor and player).
+Rune Engine uses Premake 5 to generate native build files. The main workspace builds the shared engine library (`Core`) and `rune` (launcher, editor and player).
 
 ## Prerequisites
 
@@ -37,7 +37,7 @@ sudo apt-get install -y \
 Workspace file: `Build-Basic-Application.lua`. It includes:
 
 - `Core/Build-Core.lua` — `Core` shared library
-- `Client/Build-Client.lua` — `Client` executable
+- `Client/Build-Client.lua` — `rune` executable
 
 Configurations: `Debug`, `Release`, `Dist` (x64).
 
@@ -50,20 +50,20 @@ msbuild Basic-Application.sln /p:Configuration=Debug /p:Platform=x64
 
 Or open `Basic-Application.sln` in Visual Studio and build. Build configuration rules:
 
-- **Debug** — `/MDd`, no optimization, debug symbols (Edit and Continue), `DEBUG`; `Basic-Application.sln` produces a console `Client` for logs.
-- **Release** — `/MD`, `/O2`, `RELEASE`; `Client` is built as a Windows GUI app (`WindowedApp`).
-- **Dist** — `/MD`, `/O2`, `DIST`; `Client` is built as a Windows GUI app (`WindowedApp`).
+- **Debug** — `/MDd`, no optimization, debug symbols (Edit and Continue), `DEBUG`; `Basic-Application.sln` produces a console `rune` for logs.
+- **Release** — `/MD`, `/O2`, `RELEASE`; `rune` is built as a Windows GUI app (`WindowedApp`).
+- **Dist** — `/MD`, `/O2`, `DIST`; `rune` is built as a Windows GUI app (`WindowedApp`).
 
 Build outputs:
 
 | Artifact | Location |
 |----------|----------|
 | Engine library | `Binaries/windows-x86_64/<Config>/Core/Core.dll` + `Core.lib` |
-| Client executable | `Binaries/windows-x86_64/<Config>/Client/Client.exe` |
-| Runtime DLL | `Core.dll` copied beside `Client.exe` by a post-build step |
-| Shaders | `Shaders/*.spv` copied to `Binaries/windows-x86_64/<Config>/Client/Shaders/` |
+| rune executable | `Binaries/windows-x86_64/<Config>/rune/rune.exe` |
+| Runtime DLL | `Core.dll` copied beside `rune.exe` by a post-build step |
+| Shaders | `Shaders/*.spv` copied to `Binaries/windows-x86_64/<Config>/rune/Shaders/` |
 
-`Core` uses `/DEF` with `Binaries/Intermediates/.../Core/Core.exports.def`, generated before linking by `BuildScripts/Generate-MsvcExports.ps1`. The script collects `Cl.items.tlog`, runs `dumpbin /exports` over the compiled objects, filters internal/runtime symbols and emits a `.def` covering engine `Rune` APIs and bundled ImGui, ImGuizmo, TextEditor, GLFW, Jolt and Lua symbols. This lets `Client` and project gameplay modules link/use bundled libraries through `Core`.
+`Core` uses `/DEF` with `Binaries/Intermediates/.../Core/Core.exports.def`, generated before linking by `BuildScripts/Generate-MsvcExports.ps1`. The script collects `Cl.items.tlog`, runs `dumpbin /exports` over the compiled objects, filters internal/runtime symbols and emits a `.def` covering engine `Rune` APIs and bundled ImGui, ImGuizmo, TextEditor, GLFW, Jolt and Lua symbols. This lets `rune` and project gameplay modules link/use bundled libraries through `Core`.
 
 ### Linux
 
@@ -79,8 +79,8 @@ Build outputs:
 | Artifact | Location |
 |----------|----------|
 | Engine library | `Binaries/linux-x86_64/<Config>/Core/libCore.so` |
-| Client executable | `Binaries/linux-x86_64/<Config>/Client/Client` |
-| Shaders | `Binaries/linux-x86_64/<Config>/Client/Shaders/*.spv` |
+| rune executable | `Binaries/linux-x86_64/<Config>/rune/rune` |
+| Shaders | `Binaries/linux-x86_64/<Config>/rune/Shaders/*.spv` |
 
 If the loader cannot find `libCore.so` when running from a custom location, add `Binaries/linux-x86_64/<Config>/Core` to `LD_LIBRARY_PATH`. The project gameplay build embeds an rpath to the engine library directory.
 
@@ -89,7 +89,7 @@ Generated Makefiles live under `build/gmake2/`, which is gitignored. Clean with 
 ## Shared Library Model
 
 - `Core` is a `SharedLib` containing both shared core code (`Core/Source/**`) and client engine systems (`Core/Platform/Client/**`).
-- `Client` is an executable that links `Core`; it does not compile engine sources directly.
+- `rune` is an executable that links `Core`; it does not compile engine sources directly.
 - Project gameplay modules compile only project sources in `<project>/Source/` and link `Core`; engine headers are supplied as include directories.
 - Engine binaries and libraries stay in the engine repository. No engine files are copied into project folders.
 
@@ -105,7 +105,7 @@ glslc Shaders/MeshPBRFragment.glsl -o Shaders/MeshPBRFragment.spv
 # Transparent variants have their own .spv names (e.g. MeshPBRFragmentTransparent.spv).
 ```
 
-The build copies all `*.spv` files into the Client output `Shaders/` folder.
+The build copies all `*.spv` files into the `rune` output `Shaders/` folder.
 
 ## Project Gameplay Module
 
@@ -164,7 +164,7 @@ See [API/README.md](API/README.md) for Doxygen details.
 
 - There is no checked-in automated test suite or test target. Verification is by successful builds, Premake generation for both platforms, and manual editor/player checks (including Play/Stop, scripts, hot reload, physics and project save/load). See [SCRIPTING.md](SCRIPTING.md) for manual scripting checks.
 - **`VULKAN_SDK` missing** — Vulkan include/lib paths for Windows come from `$(VULKAN_SDK)`; install the SDK and open a new shell.
-- **`Core.dll` missing beside `Client.exe`** — rebuild `Core` and `Client`; the Client post-build copies it from the sibling `Core/` directory.
+- **`Core.dll` missing beside `rune.exe`** — rebuild `Core` and `rune`; the rune post-build copies it from the sibling `Core/` directory.
 - **`libCore.so` not found** — run from the normal output tree or set `LD_LIBRARY_PATH` to the `<Config>/Core` folder.
 - **Gameplay build says engine library missing** — build the engine (`Core`) in the same configuration first.
 - **Gameplay build says no C++ compiler** — Windows needs Visual Studio C++ tools; Linux needs `clang++` or `g++`.

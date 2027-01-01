@@ -4,13 +4,13 @@ Rune Engine stores editor/player data in **self-contained project folders** outs
 
 ## Launcher and Player Modes
 
-`Client` selects its mode at startup:
+`rune.exe` selects its mode at startup:
 
 | Invocation | Mode | Behavior |
 |------------|------|----------|
-| `Client` with no project | Launcher | Opens `LauncherLayer`; create a project or open an existing folder. |
-| `Client --project <folder>` | Standalone player | Reads `<folder>/project.rune` and starts `GameLayer` directly. |
-| `Client` with `project.rune` next to the executable | Standalone player | Ships a project beside the binary and starts directly into it. |
+| `rune.exe` with no project | Launcher | Opens `LauncherLayer`; create a project or open an existing folder. |
+| `rune.exe --project <folder>` | Standalone player | Reads `<folder>/project.rune` and starts `GameLayer` directly. |
+| `rune.exe` with `project.rune` next to the executable | Standalone player | Ships a project beside the binary and starts directly into it. |
 
 The launcher:
 

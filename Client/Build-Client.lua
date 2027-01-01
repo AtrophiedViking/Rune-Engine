@@ -1,4 +1,4 @@
-project "Client"
+project "rune"
    kind "ConsoleApp"
    language "C++"
    cppdialect "C++latest"

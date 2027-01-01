@@ -11,7 +11,7 @@ Rune Engine renders the scene with a client-only Vulkan renderer (`Core/Platform
 | `LightingPipeline` | `Renderer/Core/LightingPipeline.*` | Shared render pass objects and all mesh lighting/shadow/depth/sky/SSAO/GI pipelines |
 | `ColliderRenderer` | `Renderer/Core/ColliderRenderer.*` | Debug wireframe rendering of colliders/constraints |
 | `ViewportResources` (internal) | `ViewportRenderer.cpp` | Descriptor sets, scene/material/skinning/lighting uniform buffers, per-frame descriptor updates |
-| Shaders | `Shaders/*.glsl`, `Shaders/*.spv` | GLSL sources and checked-in SPIR-V modules copied next to `Client` |
+| Shaders | `Shaders/*.glsl`, `Shaders/*.spv` | GLSL sources and checked-in SPIR-V modules copied next to `rune` |
 
 The editor camera is independent of scene cameras. Both editor and player ask `ViewportRenderer` for the active camera: during Play, `SceneCameraGet` builds a camera from the primary `CameraComponent`; otherwise the editor's orbit camera is used.
 
@@ -149,7 +149,7 @@ Finally, the ImGui layer displays the viewport color image (or full-window playe
 | `DebugVertex`, `DebugFragment` | Debug line rendering |
 | `LightingCommon`, `SceneCommon` | Shared GLSL helpers/bindings |
 
-`.spv` files are checked in and copied to `Binaries/<platform>/<Config>/Client/Shaders/`; `glslc` must be run manually when changing GLSL (see [BUILDING.md](../BUILDING.md)).
+`.spv` files are checked in and copied to `Binaries/<platform>/<Config>/rune/Shaders/`; `glslc` must be run manually when changing GLSL (see [BUILDING.md](../BUILDING.md)).
 
 ## Material / Rendering Limitations
 
