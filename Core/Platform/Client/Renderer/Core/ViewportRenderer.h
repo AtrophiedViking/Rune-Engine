@@ -6,6 +6,7 @@
 #include <memory>
 #include "LightingPipeline.h"
 #include "PhysicsDebugSettings.h"
+#include "ECS/Entity.h"
 
 namespace Rune
 {
@@ -33,8 +34,11 @@ namespace Rune
 		ViewportRenderer& operator=(const ViewportRenderer&) = delete;
 
 		bool Resize(std::uint32_t width, std::uint32_t height);
+		// Pass a valid OnlyEntity to render just that mesh entity (used by the
+		// isolated Rig Editor viewport); InvalidEntityId renders the whole scene.
 		void Render(VkCommandBuffer commandBuffer, const Scene& scene,
-			const AssetRegistry& assets, const ViewportCamera& camera);
+			const AssetRegistry& assets, const ViewportCamera& camera,
+			EntityId onlyEntity = InvalidEntityId);
 		ViewportCamera SceneCameraGet(const Scene& scene, float aspectRatio) const;
 
 		void LightingMethodSet(LightingMethod method) { m_LightingMethod = method; }

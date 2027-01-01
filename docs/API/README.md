@@ -74,7 +74,7 @@ AssetId ModelLoad(const std::filesystem::path& file);
 | `Rune::Renderer` / `ViewportRenderer` / `LightingPipeline` | Vulkan backend, offscreen viewport passes and lighting pipelines | `Core/Platform/Client/Renderer/` |
 | `Rune::Registry` / `Scene` | ECS sparse-set storage and hierarchy/serialization | `Core/Platform/Client/ECS/` |
 | `Rune::AssetRegistry` | Model/texture/material/skeleton/animation/script assets, async load pump, hot reload | `Core/Platform/Client/Assets/` |
-| `Rune::PhysicsWorld` | Jolt Physics wrapper: bodies, colliders, constraints, ragdolls, fixed step | `Core/Platform/Client/Physics/` |
+| `Rune::PhysicsWorld` | Jolt Physics wrapper: bodies, colliders (including convex hulls), constraints, physics solvers, fixed step | `Core/Platform/Client/Physics/` |
 | `Rune::LuaScriptRuntime` | Lua 5.4/sol2 runtime for Lua scripts and generated node graphs | `Core/Platform/Client/Scripting/` |
 | `Rune::GameplayModule` / `GameplayBuild` | Native C++ gameplay module loader, hot reload and project build orchestration | `Core/Platform/Client/Scripting/` |
 | `Rune::ProjectFile` / `ProjectSave` / `ProjectLoad` | Project manifest and asset/scene packaging | `Core/Platform/Client/Assets/ProjectFile.h` |

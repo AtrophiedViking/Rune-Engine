@@ -14,6 +14,18 @@ namespace Rune
 	glm::vec3 TransformRotationDegreesGet(const glm::mat4& rotationMatrix);
 	glm::mat4 TransformMatrixGet(const TransformComponent& transform);
 
+	struct TransformDecomposition
+	{
+		glm::vec3 Position{ 0.0f };
+		glm::quat Rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+		glm::vec3 Scale{ 1.0f };
+	};
+
+	// Splits an affine transform into translation, orthonormal rotation and
+	// column scale. Handles scaled joint/entity matrices without letting scale
+	// contaminate the quaternion used by physics or IK.
+	TransformDecomposition TransformDecomposeGet(const glm::mat4& matrix);
+
 	// Resolves the full parent hierarchy into a model/world matrix.
 	glm::mat4 EntityWorldTransformGet(const Scene& scene, EntityId entity);
 }

@@ -9,6 +9,8 @@
 
 namespace Rune
 {
+	class PhysicsWorld;
+
 	// Loads a project's native C++ gameplay module (<project>/Build/Gameplay.dll
 	// or libGameplay.so) through the pure C ABI in GameplayApi.h and hot-reloads
 	// it when the file on disk changes: the new binary is copied to a temporary
@@ -48,6 +50,7 @@ namespace Rune
 		void EndPlay();
 		void Update(float deltaTime);
 		bool IsPlaying() const;
+		void SetPhysicsWorld(PhysicsWorld* physics);
 
 		// Default location the editor/player looks for the project's gameplay
 		// module: <project>/Build/Gameplay.dll (Windows) or libGameplay.so (Linux).

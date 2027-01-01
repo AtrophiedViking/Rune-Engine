@@ -1,7 +1,10 @@
 #include "ClientLayer.h"
 #include "Application-Client.h"
 #include "Physics/PhysicsWorld.h"
+#include "Character/CharacterRuntime.h"
+#include "Editor/CharacterWidgets.h"
 #include "ECS/Components.h"
+#include "ECS/TransformUtils.h"
 #include "log/log.h"
 #include "imgui.h"
 #include <algorithm>
@@ -190,6 +193,23 @@ void ClientLayer::RenderInspector()
 				ImGui::Checkbox("Primary", &camera->Primary);
 			}
 		}
+		if (auto* follow = registry.TryGet<Rune::FollowCameraComponent>(m_SelectedEntity))
+		{
+			if (ImGui::CollapsingHeader("Follow Camera", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				ImGui::Text("Target: Entity %llu", static_cast<unsigned long long>(follow->Target));
+				ImGui::Checkbox("Enabled##follow", &follow->Enabled);
+				ImGui::DragFloat("Distance", &follow->Distance, 0.05f, 0.2f, 50.0f);
+				ImGui::DragFloat("Pivot Height", &follow->PivotHeight, 0.02f, 0.0f, 10.0f);
+				ImGui::DragFloat("Height Offset", &follow->HeightOffset, 0.02f, -10.0f, 10.0f);
+				ImGui::DragFloat("Sensitivity", &follow->Sensitivity, 1.0f, 1.0f, 720.0f);
+				ImGui::DragFloat("Min Pitch", &follow->MinPitch, 1.0f, -89.0f, 0.0f);
+				ImGui::DragFloat("Max Pitch", &follow->MaxPitch, 1.0f, 0.0f, 89.0f);
+				ImGui::DragFloat("Collision Radius", &follow->CollisionRadius, 0.01f, 0.01f, 2.0f);
+				ImGui::DragFloat("Lag", &follow->Lag, 0.5f, 0.0f, 60.0f);
+				ImGui::Checkbox("Collision", &follow->Collision);
+			}
+		}
 
 		if (auto* light = registry.TryGet<Rune::LightComponent>(m_SelectedEntity))
 		{
@@ -327,6 +347,125 @@ void ClientLayer::RenderInspector()
 				ImGui::DragFloat("Speed", &animation->Speed, 0.05f, -10.0f, 10.0f);
 				ImGui::Checkbox("Loop", &animation->Loop);
 				ImGui::Checkbox("Playing", &animation->Playing);
+			}
+		}
+
+		{
+			auto* character = registry.TryGet<Rune::CharacterControllerComponent>(m_SelectedEntity);
+			const auto* meshComponent = registry.TryGet<Rune::MeshComponent>(m_SelectedEntity);
+			const auto& assets = Rune::Application::Get().AssetRegistryGet();
+			const Rune::ModelAsset* modelAsset = meshComponent ? assets.ModelTryGet(meshComponent->Model) : nullptr;
+			const bool hasRig = modelAsset && !modelAsset->skeletonIds.empty();
+			const bool hasModel = modelAsset != nullptr;
+			if (!character && hasRig)
+			{
+				if (ImGui::Button("Set Up Character (Auto)"))
+				{
+					std::string report;
+					Rune::CharacterSetupEntity(m_Scene, Rune::Application::Get().AssetRegistryGet(), m_SelectedEntity, report);
+					if (m_PhysicsWorld)
+						m_PhysicsWorld->Rebuild(m_Scene);
+					if (!report.empty())
+						RUNE_INFO("Character setup: {}", report);
+				}
+				if (ImGui::IsItemHovered())
+					ImGui::SetTooltip("Creates controller, fitted capsule, input actions, foot IK, locomotion preset and follow camera.");
+			}
+			if (m_CharacterTelemetryEntity != m_SelectedEntity)
+			{
+				m_CharacterTelemetry.Clear();
+				m_CharacterTelemetryEntity = m_SelectedEntity;
+			}
+			if (character)
+			{
+				float inputX = 0.0f;
+				float inputY = 0.0f;
+				CharacterUi::InputSampleGet(*character, inputX, inputY);
+				if (m_IsPlaying)
+					m_CharacterTelemetry.Sample(*character, inputX, inputY, ImGui::GetIO().DeltaTime);
+				if (ImGui::CollapsingHeader("Character Controller", ImGuiTreeNodeFlags_DefaultOpen))
+				{
+					ImGui::TextDisabled("Live summary. Edit settings in the Asset Editor.");
+					std::vector<CharacterUi::PillItem> pills;
+					const float speed = CharacterUi::HorizontalSpeedGet(*character);
+					pills.push_back({ CharacterUi::MotionStateGet(*character), true,
+						CharacterUi::MotionStateColorGet(*character), "Current motion state." });
+					if (character->Grounded)
+						pills.push_back({ "Grounded", true, CharacterUi::GoodColor(), "Capsule is on the ground." });
+					pills.push_back({ character->UseInput ? "Input: Actions" : "Input: External", character->UseInput,
+						CharacterUi::AccentColor(), nullptr });
+					if (character->Crouching)
+						pills.push_back({ "Crouching", true, CharacterUi::WarnColor(), nullptr });
+					if (character->Jumping)
+						pills.push_back({ "Jumping", true, CharacterUi::WarnColor(), nullptr });
+					if (character->WallHit)
+						pills.push_back({ "Wall", true, CharacterUi::BadColor(), nullptr });
+					CharacterUi::PillRow("inspectorCharacterPills", pills);
+
+					float visualYawDegrees = 0.0f;
+					if (registry.Alive(m_SelectedEntity))
+					{
+						const glm::mat4 world = Rune::EntityWorldTransformGet(m_Scene, m_SelectedEntity);
+						glm::vec3 forward = glm::vec3(world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
+						if (glm::dot(forward, forward) > 0.0001f)
+						{
+							forward = glm::normalize(forward);
+							const float offset = character->ModelForwardOffsetAssigned
+								? glm::radians(character->ModelForwardYawOffsetDegrees) : 0.0f;
+							visualYawDegrees = glm::degrees(std::atan2(-forward.x, -forward.z) + offset);
+						}
+					}
+					const auto* follow = Rune::CharacterFollowCameraFind(m_Scene, m_SelectedEntity);
+					if (ImGui::BeginTable("##inspectorCharacterTop", 2, ImGuiTableFlags_SizingStretchSame |
+						ImGuiTableFlags_NoPadOuterX))
+					{
+						ImGui::TableNextColumn();
+						CharacterUi::CapsuleDiagram(*character, visualYawDegrees, follow ? follow->Yaw : 0.0f, 162.0f);
+						ImGui::TableSetColumnIndex(1);
+						char valueText[64]{};
+						std::snprintf(valueText, sizeof(valueText), "%.2f m/s", speed);
+						CharacterUi::MetricCard("SPEED", valueText, CharacterUi::MotionStateGet(*character),
+							CharacterUi::AccentColor(), 50.0f);
+						ImGui::Dummy(ImVec2(0.0f, 4.0f));
+						std::snprintf(valueText, sizeof(valueText), "%+.2f m/s", character->Velocity.y);
+						CharacterUi::MetricCard("VERTICAL", valueText,
+							character->Grounded ? "grounded" : "airborne",
+							character->Velocity.y < -0.1f ? CharacterUi::BadColor() :
+							character->Velocity.y > 0.1f ? CharacterUi::GoodColor() : CharacterUi::MutedColor(), 50.0f);
+						ImGui::Dummy(ImVec2(0.0f, 4.0f));
+						std::snprintf(valueText, sizeof(valueText), "%.2f, %.2f", inputX, inputY);
+						CharacterUi::MetricCard("INPUT", valueText,
+							character->UseInput ? character->ActionMove.c_str() : "External",
+							CharacterUi::WarnColor(), 50.0f);
+						ImGui::EndTable();
+					}
+					ImGui::Spacing();
+					CharacterUi::TelemetryGraph(m_CharacterTelemetry, 132.0f);
+					if (!m_IsPlaying)
+						ImGui::TextWrapped("Enter Play to record telemetry. Use the Asset Editor for live preview and full controls.");
+					else
+						ImGui::TextDisabled("Play telemetry: last %.0f s. Hover graph for values.",
+							CharacterUi::TelemetryBuffer::WindowSeconds);
+					ImGui::Spacing();
+					ImGui::BeginDisabled(!hasModel);
+					if (ImGui::Button("Open in Asset Editor"))
+						OpenRigEditor(m_SelectedEntity);
+					ImGui::EndDisabled();
+					if (ImGui::IsItemHovered())
+						ImGui::SetTooltip("Open the dedicated Asset Editor window for character, IK, animation, graphs and camera controls.");
+					ImGui::SameLine();
+					if (ImGui::Button("Reset Physics State") && m_PhysicsWorld)
+					{
+						m_PhysicsWorld->CharacterControllerReset(m_SelectedEntity);
+						character->Velocity = glm::vec3(0.0f);
+						character->Grounded = false;
+						character->JumpCount = 0;
+					}
+					ImGui::TextDisabled("Capsule %.2fm x %.2fm · Facing: %s · %s",
+						character->Radius, character->Height,
+						CharacterUi::FacingModeName(character->FacingMode),
+						follow ? "Follow Camera linked" : "No follow camera");
+				}
 			}
 		}
 

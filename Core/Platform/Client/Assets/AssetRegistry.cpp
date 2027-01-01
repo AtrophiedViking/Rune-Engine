@@ -5,9 +5,11 @@
 #include "Application-Client.h"
 #include "Renderer/VulkanRenderer.h"
 #include "log/log.h"
+#include <glm/gtc/matrix_inverse.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -41,6 +43,109 @@ namespace Rune
 			fileSize = std::filesystem::file_size(path, ec);
 			if (ec)
 				fileSize = 0;
+		}
+
+		void SkeletonEvaluationOrderRebuild(SkeletonAsset& skeleton)
+		{
+			const int jointCount = static_cast<int>(skeleton.joints.size());
+			skeleton.evaluationOrder.clear();
+			skeleton.evaluationOrder.reserve(skeleton.joints.size());
+			std::vector<std::uint8_t> emitted(skeleton.joints.size(), 0);
+			while (skeleton.evaluationOrder.size() < skeleton.joints.size())
+			{
+				bool progressed = false;
+				for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
+				{
+					if (emitted[static_cast<std::size_t>(jointIndex)])
+						continue;
+					const int parent = skeleton.joints[static_cast<std::size_t>(jointIndex)].parent;
+					if (parent >= 0 && parent < jointCount &&
+						!emitted[static_cast<std::size_t>(parent)])
+					{
+						continue;
+					}
+					emitted[static_cast<std::size_t>(jointIndex)] = 1;
+					skeleton.evaluationOrder.push_back(static_cast<std::int32_t>(jointIndex));
+					progressed = true;
+				}
+				if (!progressed)
+				{
+					for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
+					{
+						if (!emitted[static_cast<std::size_t>(jointIndex)])
+						{
+							emitted[static_cast<std::size_t>(jointIndex)] = 1;
+							skeleton.evaluationOrder.push_back(static_cast<std::int32_t>(jointIndex));
+						}
+					}
+				}
+			}
+		}
+
+		glm::mat4 SkeletonJointBindWorldGet(const SkeletonAsset& skeleton, int jointIndex)
+		{
+			const int jointCount = static_cast<int>(skeleton.joints.size());
+			if (jointIndex < 0 || jointIndex >= jointCount)
+				return glm::mat4(1.0f);
+			const SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(jointIndex)];
+			if (joint.parent >= 0 && joint.parent < jointCount && joint.parent != jointIndex)
+				return SkeletonJointBindWorldGet(skeleton, joint.parent) * joint.localBind;
+			return joint.rootBind * joint.localBind;
+		}
+
+		void SkeletonJointBindUpdate(SkeletonAsset& skeleton, int jointIndex)
+		{
+			SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(jointIndex)];
+			joint.inverseBind = glm::inverse(SkeletonJointBindWorldGet(skeleton, jointIndex));
+		}
+
+		std::string SkeletonUniqueNameGet(const SkeletonAsset& skeleton, const std::string& name, const char* fallback)
+		{
+			const auto nameTaken = [&](const std::string& candidate) {
+				return std::any_of(skeleton.joints.begin(), skeleton.joints.end(),
+					[&](const SkeletonJoint& joint) { return joint.name == candidate; });
+			};
+			std::string uniqueName = name;
+			if (uniqueName.empty())
+				uniqueName = std::string(fallback) + " " + std::to_string(skeleton.joints.size());
+			if (!nameTaken(uniqueName))
+				return uniqueName;
+			const std::string base = name.empty() ? std::string(fallback) : name;
+			for (int suffix = 2;; ++suffix)
+			{
+				std::string candidate = base + " " + std::to_string(suffix);
+				if (!nameTaken(candidate))
+					return candidate;
+			}
+		}
+
+		int SkeletonEditableJointAppend(SkeletonAsset& skeleton, const std::string& name,
+			int parentIndex, const glm::mat4& localBind, bool control)
+		{
+			const int jointCount = static_cast<int>(skeleton.joints.size());
+			if (parentIndex < -1 || parentIndex >= jointCount)
+				return -1;
+
+			std::uint32_t nextNodeIndex = 1;
+			for (const SkeletonJoint& joint : skeleton.joints)
+				nextNodeIndex = (std::max)(nextNodeIndex, joint.nodeIndex + 1u);
+
+			SkeletonJoint joint;
+			joint.name = SkeletonUniqueNameGet(skeleton, name, control ? "Control" : "Bone");
+			joint.parent = parentIndex;
+			joint.nodeIndex = nextNodeIndex;
+			joint.localBind = localBind;
+			joint.rootBind = glm::mat4(1.0f);
+			joint.localOffset = glm::mat4(1.0f);
+			joint.reparented = false;
+			joint.added = true;
+			joint.control = control;
+			joint.inverseBind = glm::mat4(1.0f);
+			skeleton.joints.push_back(std::move(joint));
+			const int newIndex = static_cast<int>(skeleton.joints.size()) - 1;
+			SkeletonJointBindUpdate(skeleton, newIndex);
+			SkeletonEvaluationOrderRebuild(skeleton);
+			return newIndex;
 		}
 	}
 
@@ -528,6 +633,13 @@ namespace Rune
 			mesh.name = sourceMesh.name;
 			mesh.vertexCount = static_cast<std::uint32_t>(sourceMesh.vertices.size());
 			mesh.indexCount = static_cast<std::uint32_t>(sourceMesh.indices.size());
+			mesh.collisionVertices.resize(sourceMesh.vertices.size());
+			for (std::size_t vertexIndex = 0; vertexIndex < sourceMesh.vertices.size(); ++vertexIndex)
+			{
+				const Vertex& sourceVertex = sourceMesh.vertices[vertexIndex];
+				mesh.collisionVertices[vertexIndex] = CollisionVertex{
+					sourceVertex.position, sourceVertex.joints, sourceVertex.weights };
+			}
 			if (!sourceMesh.vertices.empty() && !sourceMesh.indices.empty())
 			{
 				MeshBufferUpload(m_Allocator, sourceMesh.vertices.data(), sourceMesh.vertices.size() * sizeof(Vertex),
@@ -740,6 +852,49 @@ namespace Rune
 		return h < m_Materials.size() ? &m_Materials[h] : nullptr;
 	}
 
+	std::vector<std::pair<AssetId, std::string>> AssetRegistry::MaterialEntriesGet() const
+	{
+		std::vector<std::pair<AssetId, std::string>> entries;
+		entries.reserve(m_Materials.size());
+		for (AssetId id = 0; id < m_Materials.size(); ++id)
+		{
+			const MaterialAsset& material = m_Materials[id];
+			if (material.name.empty() && material.baseColorFactor == glm::vec4(1.0f) &&
+				material.metallicFactor == 1.0f && material.roughnessFactor == 1.0f &&
+				std::all_of(material.TextureIds.begin(), material.TextureIds.end(),
+					[](AssetId texture) { return texture == INVALID_ASSET_ID; }))
+				continue;
+			const std::string label = material.name.empty()
+				? "Material #" + std::to_string(id) : material.name;
+			entries.emplace_back(id, label);
+		}
+		return entries;
+	}
+
+	bool AssetRegistry::MaterialSet(AssetId h, const MaterialAsset& material)
+	{
+		if (h >= m_Materials.size())
+			return false;
+		m_Materials[h] = material;
+		return true;
+	}
+
+	std::vector<std::pair<AssetId, std::string>> AssetRegistry::SkeletonEntriesGet() const
+	{
+		std::vector<std::pair<AssetId, std::string>> entries;
+		entries.reserve(m_Skeletons.size());
+		for (AssetId id = 0; id < m_Skeletons.size(); ++id)
+		{
+			const SkeletonAsset& skeleton = m_Skeletons[id];
+			if (skeleton.joints.empty())
+				continue;
+			const std::string label = skeleton.name.empty()
+				? "Skeleton #" + std::to_string(id) : skeleton.name;
+			entries.emplace_back(id, label);
+		}
+		return entries;
+	}
+
 	const SkeletonAsset* AssetRegistry::SkeletonTryGet(AssetId h) const
 	{
 		return h < m_Skeletons.size() ? &m_Skeletons[h] : nullptr;
@@ -748,6 +903,47 @@ namespace Rune
 	const SkeletonAsset& AssetRegistry::SkeletonGet(AssetId h) const
 	{
 		return m_Skeletons[h];
+	}
+
+	bool AssetRegistry::SkeletonSet(AssetId h, const SkeletonAsset& skeleton)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		m_Skeletons[h] = skeleton;
+		SkeletonEvaluationOrderRebuild(m_Skeletons[h]);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonBoneBindSet(AssetId h, int boneIndex, const glm::mat4& localBind)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (boneIndex < 0 || boneIndex >= static_cast<int>(skeleton.joints.size()))
+			return false;
+		SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(boneIndex)];
+		if (!joint.control)
+			return false;
+		joint.localBind = localBind;
+		if (!joint.added)
+			joint.bindEdited = true;
+		SkeletonJointBindUpdate(skeleton, boneIndex);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonBoneControlBindingsSet(AssetId h, int boneIndex,
+		const std::vector<SkeletonControlBinding>& bindings)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (boneIndex < 0 || boneIndex >= static_cast<int>(skeleton.joints.size()))
+			return false;
+		SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(boneIndex)];
+		if (!joint.control)
+			return false;
+		joint.controlBindings = bindings;
+		return true;
 	}
 
 	bool AssetRegistry::SkeletonBoneReparent(AssetId h, int boneIndex, int newParentIndex, const glm::mat4& newLocalOffset)
@@ -783,38 +979,386 @@ namespace Rune
 
 		// Rebuild parent-before-child evaluation order; a reparent can move a bone
 		// to a later part of the skeleton.
-		skeleton.evaluationOrder.clear();
-		skeleton.evaluationOrder.reserve(static_cast<std::size_t>(jointCount));
-		std::vector<std::uint8_t> emitted(static_cast<std::size_t>(jointCount), 0);
-		while (skeleton.evaluationOrder.size() < static_cast<std::size_t>(jointCount))
+		SkeletonEvaluationOrderRebuild(skeleton);
+		return true;
+	}
+
+	int AssetRegistry::SkeletonBoneAdd(AssetId h, const std::string& name, int parentIndex, const glm::mat4& localBind)
+	{
+		if (h >= m_Skeletons.size())
+			return -1;
+		return SkeletonEditableJointAppend(m_Skeletons[h], name, parentIndex, localBind, false);
+	}
+
+	int AssetRegistry::SkeletonControlBoneAdd(AssetId h, const std::string& name, int parentIndex, const glm::mat4& localBind)
+	{
+		if (h >= m_Skeletons.size())
+			return -1;
+		return SkeletonEditableJointAppend(m_Skeletons[h], name, parentIndex, localBind, true);
+	}
+
+	bool AssetRegistry::SkeletonBoneUpdate(AssetId h, int boneIndex, const std::string& name,
+		int parentIndex, const glm::mat4& localBind)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (boneIndex < 0 || boneIndex >= jointCount)
+			return false;
+		SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(boneIndex)];
+		if ((!joint.added && !joint.control) || parentIndex < -1 || parentIndex >= jointCount ||
+			parentIndex == boneIndex)
 		{
-			bool progressed = false;
-			for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
+			return false;
+		}
+		int ancestor = parentIndex;
+		int guard = 0;
+		while (ancestor >= 0 && ancestor < jointCount && guard++ <= jointCount)
+		{
+			if (ancestor == boneIndex)
+				return false;
+			ancestor = skeleton.joints[static_cast<std::size_t>(ancestor)].parent;
+		}
+		if (!name.empty())
+			joint.name = name;
+		else if (joint.name.empty())
+			joint.name = (joint.control ? "Control " : "Bone ") + std::to_string(boneIndex);
+		joint.parent = parentIndex;
+		joint.localBind = localBind;
+		joint.localOffset = glm::mat4(1.0f);
+		joint.rootBind = glm::mat4(1.0f);
+		joint.reparented = false;
+		SkeletonJointBindUpdate(skeleton, boneIndex);
+		SkeletonEvaluationOrderRebuild(skeleton);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonControlBoneUpdate(AssetId h, int boneIndex, const std::string& name,
+		int parentIndex, const glm::mat4& localBind)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		const SkeletonAsset& skeleton = m_Skeletons[h];
+		if (boneIndex < 0 || boneIndex >= static_cast<int>(skeleton.joints.size()) ||
+			!skeleton.joints[static_cast<std::size_t>(boneIndex)].control)
+		{
+			return false;
+		}
+		return SkeletonBoneUpdate(h, boneIndex, name, parentIndex, localBind);
+	}
+
+	bool AssetRegistry::SkeletonBoneRename(AssetId h, int boneIndex, const std::string& name)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (boneIndex < 0 || boneIndex >= static_cast<int>(skeleton.joints.size()))
+			return false;
+		const std::size_t first = name.find_first_not_of(" \t\r\n");
+		const std::size_t last = name.find_last_not_of(" \t\r\n");
+		if (first == std::string::npos)
+			return false;
+		std::string trimmed = name.substr(first, last - first + 1);
+		SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(boneIndex)];
+		if (joint.name == trimmed)
+			return true;
+		joint.name = std::move(trimmed);
+		joint.renamed = true;
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonBoneControlSet(AssetId h, int boneIndex, bool control)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (boneIndex < 0 || boneIndex >= static_cast<int>(skeleton.joints.size()))
+			return false;
+		skeleton.joints[static_cast<std::size_t>(boneIndex)].control = control;
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonBoneRemovable(AssetId h, int boneIndex) const
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		const SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (boneIndex < 0 || boneIndex >= jointCount)
+			return false;
+		std::vector<int> stack{ boneIndex };
+		while (!stack.empty())
+		{
+			const int current = stack.back();
+			stack.pop_back();
+			if (current < 0 || current >= jointCount)
+				continue;
+			const SkeletonJoint& joint = skeleton.joints[static_cast<std::size_t>(current)];
+			if (!joint.added)
+				return false;
+			for (int child = 0; child < jointCount; ++child)
 			{
-				if (emitted[static_cast<std::size_t>(jointIndex)])
-					continue;
-				const int parent = skeleton.joints[static_cast<std::size_t>(jointIndex)].parent;
-				if (parent >= 0 && parent < jointCount &&
-					!emitted[static_cast<std::size_t>(parent)])
-				{
-					continue;
-				}
-				emitted[static_cast<std::size_t>(jointIndex)] = 1;
-				skeleton.evaluationOrder.push_back(static_cast<std::int32_t>(jointIndex));
-				progressed = true;
-			}
-			if (!progressed)
-			{
-				for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
-				{
-					if (!emitted[static_cast<std::size_t>(jointIndex)])
-					{
-						emitted[static_cast<std::size_t>(jointIndex)] = 1;
-						skeleton.evaluationOrder.push_back(static_cast<std::int32_t>(jointIndex));
-					}
-				}
+				if (skeleton.joints[static_cast<std::size_t>(child)].parent == current)
+					stack.push_back(child);
 			}
 		}
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonBoneRemove(AssetId h, int boneIndex, std::vector<int>* oldToNew)
+	{
+		if (!SkeletonBoneRemovable(h, boneIndex))
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		std::vector<std::uint8_t> removed(static_cast<std::size_t>(jointCount), 0);
+		std::vector<int> stack{ boneIndex };
+		while (!stack.empty())
+		{
+			const int current = stack.back();
+			stack.pop_back();
+			if (current < 0 || current >= jointCount || removed[static_cast<std::size_t>(current)])
+				continue;
+			removed[static_cast<std::size_t>(current)] = 1;
+			for (int child = 0; child < jointCount; ++child)
+			{
+				if (skeleton.joints[static_cast<std::size_t>(child)].parent == current)
+					stack.push_back(child);
+			}
+		}
+
+		std::vector<int> map(static_cast<std::size_t>(jointCount), -1);
+		int nextIndex = 0;
+		for (int index = 0; index < jointCount; ++index)
+		{
+			if (!removed[static_cast<std::size_t>(index)])
+				map[static_cast<std::size_t>(index)] = nextIndex++;
+		}
+
+		std::vector<SkeletonJoint> remaining;
+		remaining.reserve(static_cast<std::size_t>(nextIndex));
+		for (int index = 0; index < jointCount; ++index)
+		{
+			if (removed[static_cast<std::size_t>(index)])
+				continue;
+			SkeletonJoint joint = std::move(skeleton.joints[static_cast<std::size_t>(index)]);
+			if (joint.parent >= 0 && joint.parent < jointCount)
+				joint.parent = map[static_cast<std::size_t>(joint.parent)];
+			remaining.push_back(std::move(joint));
+		}
+		skeleton.joints = std::move(remaining);
+
+		const auto remapBone = [&](int value) -> int {
+			if (value < 0 || value >= jointCount)
+				return -1;
+			return map[static_cast<std::size_t>(value)];
+		};
+
+		for (std::size_t solverIndex = 0; solverIndex < skeleton.ikSolvers.size();)
+		{
+			SkeletonIkSolver& solver = skeleton.ikSolvers[solverIndex];
+			const auto remapRequired = [&](int& value) -> bool {
+				value = remapBone(value);
+				return value >= 0;
+			};
+			if (!remapRequired(solver.endBone) || !remapRequired(solver.targetBone))
+			{
+				skeleton.ikSolvers.erase(skeleton.ikSolvers.begin() + static_cast<std::ptrdiff_t>(solverIndex));
+				continue;
+			}
+			if (solver.chainRootBone >= 0)
+			{
+				solver.chainRootBone = remapBone(solver.chainRootBone);
+				if (solver.chainRootBone < 0)
+					solver.chainRootBone = -1;
+			}
+			if (solver.poleBone >= 0)
+			{
+				solver.poleBone = remapBone(solver.poleBone);
+				if (solver.poleBone < 0)
+					solver.poleBone = -1;
+			}
+			++solverIndex;
+		}
+
+		for (std::size_t index = 0; index < skeleton.rigConstraints.size();)
+		{
+			SkeletonRigConstraint& constraint = skeleton.rigConstraints[index];
+			constraint.targetBone = remapBone(constraint.targetBone);
+			constraint.sourceBone = remapBone(constraint.sourceBone);
+			if (constraint.targetBone < 0 || constraint.sourceBone < 0)
+			{
+				skeleton.rigConstraints.erase(skeleton.rigConstraints.begin() + static_cast<std::ptrdiff_t>(index));
+				continue;
+			}
+			++index;
+		}
+
+		for (std::size_t index = 0; index < skeleton.sockets.size();)
+		{
+			skeleton.sockets[index].boneIndex = remapBone(skeleton.sockets[index].boneIndex);
+			if (skeleton.sockets[index].boneIndex < 0)
+			{
+				skeleton.sockets.erase(skeleton.sockets.begin() + static_cast<std::ptrdiff_t>(index));
+				continue;
+			}
+			++index;
+		}
+
+		SkeletonEvaluationOrderRebuild(skeleton);
+		if (oldToNew)
+			*oldToNew = std::move(map);
+		return true;
+	}
+
+	int AssetRegistry::SkeletonIkSolverAdd(AssetId h, const SkeletonIkSolver& solver)
+	{
+		if (h >= m_Skeletons.size())
+			return -1;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (solver.endBone < 0 || solver.endBone >= jointCount ||
+			solver.targetBone < 0 || solver.targetBone >= jointCount ||
+			solver.endBone == solver.targetBone)
+		{
+			return -1;
+		}
+		SkeletonIkSolver stored = solver;
+		stored.chainLength = glm::clamp(stored.chainLength, 1, 8);
+		stored.iterations = glm::clamp(stored.iterations, 1, 64);
+		if (stored.name.empty())
+			stored.name = "IK " + std::to_string(skeleton.ikSolvers.size() + 1);
+		skeleton.ikSolvers.push_back(std::move(stored));
+		return static_cast<int>(skeleton.ikSolvers.size()) - 1;
+	}
+
+	bool AssetRegistry::SkeletonIkSolverUpdate(AssetId h, int solverIndex, const SkeletonIkSolver& solver)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (solverIndex < 0 || solverIndex >= static_cast<int>(skeleton.ikSolvers.size()))
+			return false;
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (solver.endBone < -1 || solver.endBone >= jointCount ||
+			solver.targetBone < -1 || solver.targetBone >= jointCount)
+		{
+			return false;
+		}
+		SkeletonIkSolver stored = solver;
+		stored.chainLength = glm::clamp(stored.chainLength, 1, 8);
+		stored.iterations = glm::clamp(stored.iterations, 1, 64);
+		if (stored.name.empty())
+			stored.name = "IK " + std::to_string(solverIndex + 1);
+		skeleton.ikSolvers[static_cast<std::size_t>(solverIndex)] = std::move(stored);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonIkSolverRemove(AssetId h, int solverIndex)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (solverIndex < 0 || solverIndex >= static_cast<int>(skeleton.ikSolvers.size()))
+			return false;
+		skeleton.ikSolvers.erase(skeleton.ikSolvers.begin() + solverIndex);
+		return true;
+	}
+
+	int AssetRegistry::SkeletonRigConstraintAdd(AssetId h, const SkeletonRigConstraint& constraint)
+	{
+		if (h >= m_Skeletons.size())
+			return -1;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (constraint.targetBone < 0 || constraint.targetBone >= jointCount ||
+			constraint.sourceBone < 0 || constraint.sourceBone >= jointCount ||
+			constraint.targetBone == constraint.sourceBone)
+		{
+			return -1;
+		}
+		SkeletonRigConstraint stored = constraint;
+		if (stored.name.empty())
+			stored.name = "Rig Constraint " + std::to_string(skeleton.rigConstraints.size() + 1);
+		stored.weight = glm::clamp(stored.weight, 0.0f, 1.0f);
+		skeleton.rigConstraints.push_back(std::move(stored));
+		return static_cast<int>(skeleton.rigConstraints.size()) - 1;
+	}
+
+	bool AssetRegistry::SkeletonRigConstraintUpdate(AssetId h, int index, const SkeletonRigConstraint& constraint)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (index < 0 || index >= static_cast<int>(skeleton.rigConstraints.size()))
+			return false;
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (constraint.targetBone < 0 || constraint.targetBone >= jointCount ||
+			constraint.sourceBone < 0 || constraint.sourceBone >= jointCount ||
+			constraint.targetBone == constraint.sourceBone)
+		{
+			return false;
+		}
+		SkeletonRigConstraint stored = constraint;
+		stored.weight = glm::clamp(stored.weight, 0.0f, 1.0f);
+		if (stored.name.empty())
+			stored.name = "Rig Constraint " + std::to_string(index + 1);
+		skeleton.rigConstraints[static_cast<std::size_t>(index)] = std::move(stored);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonRigConstraintRemove(AssetId h, int index)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (index < 0 || index >= static_cast<int>(skeleton.rigConstraints.size()))
+			return false;
+		skeleton.rigConstraints.erase(skeleton.rigConstraints.begin() + index);
+		return true;
+	}
+
+	int AssetRegistry::SkeletonSocketAdd(AssetId h, const SkeletonSocket& socket)
+	{
+		if (h >= m_Skeletons.size())
+			return -1;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		const int jointCount = static_cast<int>(skeleton.joints.size());
+		if (socket.boneIndex < 0 || socket.boneIndex >= jointCount)
+			return -1;
+		SkeletonSocket stored = socket;
+		if (stored.name.empty())
+			stored.name = "Socket " + std::to_string(skeleton.sockets.size() + 1);
+		skeleton.sockets.push_back(std::move(stored));
+		return static_cast<int>(skeleton.sockets.size()) - 1;
+	}
+
+	bool AssetRegistry::SkeletonSocketUpdate(AssetId h, int index, const SkeletonSocket& socket)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (index < 0 || index >= static_cast<int>(skeleton.sockets.size()) ||
+			socket.boneIndex < 0 || socket.boneIndex >= static_cast<int>(skeleton.joints.size()))
+		{
+			return false;
+		}
+		SkeletonSocket stored = socket;
+		if (stored.name.empty())
+			stored.name = "Socket " + std::to_string(index + 1);
+		skeleton.sockets[static_cast<std::size_t>(index)] = std::move(stored);
+		return true;
+	}
+
+	bool AssetRegistry::SkeletonSocketRemove(AssetId h, int index)
+	{
+		if (h >= m_Skeletons.size())
+			return false;
+		SkeletonAsset& skeleton = m_Skeletons[h];
+		if (index < 0 || index >= static_cast<int>(skeleton.sockets.size()))
+			return false;
+		skeleton.sockets.erase(skeleton.sockets.begin() + index);
 		return true;
 	}
 
@@ -826,6 +1370,92 @@ namespace Rune
 	const AnimationAsset& AssetRegistry::AnimationGet(AssetId h) const
 	{
 		return m_Animations[h];
+	}
+
+	AssetId AssetRegistry::AnimationAdd(AssetId modelId, AnimationAsset animation)
+	{
+		if (modelId >= m_ModelRecords.size() || m_ModelRecords[modelId].State != AssetLoadState::Ready)
+			return INVALID_ASSET_ID;
+		if (animation.name.empty())
+			animation.name = "Generated Animation";
+		animation.generated = true;
+		const AssetId animationId = static_cast<AssetId>(m_Animations.size());
+		m_Animations.push_back(std::move(animation));
+		m_ModelRecords[modelId].Model.animationIds.push_back(animationId);
+		return animationId;
+	}
+
+	std::vector<std::pair<AssetId, std::string>> AssetRegistry::AnimationEntriesGet() const
+	{
+		std::vector<std::pair<AssetId, std::string>> entries;
+		entries.reserve(m_Animations.size());
+		for (AssetId id = 0; id < m_Animations.size(); ++id)
+		{
+			const AnimationAsset& animation = m_Animations[id];
+			if (animation.name.empty() && animation.channels.empty())
+				continue;
+			char suffix[48]{};
+			std::snprintf(suffix, sizeof(suffix), " (%.2fs)", animation.duration);
+			std::string label = animation.name.empty()
+				? "Animation #" + std::to_string(id) : animation.name;
+			label += suffix;
+			if (animation.generated)
+				label += " [generated]";
+			entries.emplace_back(id, std::move(label));
+		}
+		return entries;
+	}
+
+	bool AssetRegistry::AnimationSet(AssetId h, const AnimationAsset& animation)
+	{
+		if (h >= m_Animations.size())
+			return false;
+		const bool generated = m_Animations[h].generated;
+		m_Animations[h] = animation;
+		m_Animations[h].generated = generated;
+		return true;
+	}
+
+	AssetId AssetRegistry::AnimationDuplicate(AssetId modelId, AssetId animationId)
+	{
+		if (modelId >= m_ModelRecords.size() || m_ModelRecords[modelId].State != AssetLoadState::Ready)
+			return INVALID_ASSET_ID;
+		const AnimationAsset* source = AnimationTryGet(animationId);
+		if (!source)
+			return INVALID_ASSET_ID;
+		AnimationAsset copy = *source;
+		const std::string base = source->name.empty() ? "Animation" : source->name;
+		std::string candidate = base + " Copy";
+		for (unsigned suffix = 2;; ++suffix)
+		{
+			const ModelAsset& model = m_ModelRecords[modelId].Model;
+			const bool taken = std::any_of(model.animationIds.begin(), model.animationIds.end(),
+				[&](AssetId id) {
+					const AnimationAsset* existing = AnimationTryGet(id);
+					return existing && existing->name == candidate;
+				});
+			if (!taken)
+				break;
+			candidate = base + " Copy " + std::to_string(suffix);
+		}
+		copy.name = candidate;
+		copy.generated = true;
+		return AnimationAdd(modelId, std::move(copy));
+	}
+
+	bool AssetRegistry::AnimationRemoveGenerated(AssetId modelId, AssetId animationId)
+	{
+		if (modelId >= m_ModelRecords.size() || animationId >= m_Animations.size())
+			return false;
+		if (!m_Animations[animationId].generated)
+			return false;
+		std::vector<AssetId>& animationIds = m_ModelRecords[modelId].Model.animationIds;
+		const auto it = std::find(animationIds.begin(), animationIds.end(), animationId);
+		if (it == animationIds.end())
+			return false;
+		animationIds.erase(it);
+		m_Animations[animationId] = {};
+		return true;
 	}
 
 	std::string AssetRegistry::ScriptUniqueNameGet(const std::string& base) const

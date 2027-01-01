@@ -30,6 +30,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "ImGuizmo.h"
+#include <unordered_map>
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h>
@@ -817,7 +818,15 @@ namespace IMGUIZMO_NAMESPACE
       }
    };
 
-   static Context gContext;
+   // Each Rune window owns its own ImGui context and renders its own gizmo.
+   // Keep gizmo state isolated per context so dragging in one window cannot
+   // continue or steal an active drag in another window.
+   static std::unordered_map<ImGuiContext*, Context> gContexts;
+   static Context& GetContext()
+   {
+      return gContexts[ImGui::GetCurrentContext()];
+   }
+   #define gContext GetContext()
 
    static const vec_t directionUnary[3] = { makeVect(1.f, 0.f, 0.f), makeVect(0.f, 1.f, 0.f), makeVect(0.f, 0.f, 1.f) };
    static const char* translationInfoMask[] = { "X : %5.3f", "Y : %5.3f", "Z : %5.3f",

@@ -1,11 +1,15 @@
 #include "ClientLayer.h"
 #include "MenuLayer.h"
+#include "RigEditorLayer.h"
 #include "Application-Client.h"
 #include "Assets/ProjectFile.h"
 #include "Renderer/Core/ViewportRenderer.h"
 #include "Physics/PhysicsWorld.h"
 #include "ECS/Components.h"
 #include "Animation/AnimationSampler.h"
+#include "Animation/RigRuntime.h"
+#include "Character/CharacterRuntime.h"
+#include "Input/InputSystem.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 #include "ImGuizmo.h"
@@ -14,16 +18,25 @@
 #include <cmath>
 #include <unordered_map>
 
-ClientLayer::ClientLayer(const std::filesystem::path& projectDirectory)
+ClientLayer::ClientLayer(const std::filesystem::path& projectDirectory,
+	const ClientEditorLaunchOptions& launchOptions)
 	: m_AssetDrawer(Rune::Application::Get().AssetRegistryGet())
 {
 	RUNE_DEBUG("Created New Client-Layer!");
+	m_StartupOpenRigEntity = launchOptions.OpenRigEntity;
+	m_StartupRigBone = launchOptions.RigBone;
+	m_StartupAssetPanel = launchOptions.AssetPanel;
+	m_StartupAssetLayout = launchOptions.AssetLayout;
+	m_StartupCharacterTab = launchOptions.CharacterTab;
+	m_StartupPreviewCharacter = launchOptions.PreviewCharacter;
 	m_ViewportRenderer = std::make_unique<Rune::ViewportRenderer>(Rune::Application::Get().RendererGet());
 	m_FocusViewportRequested = true;
 	m_PhysicsWorld = std::make_unique<Rune::PhysicsWorld>();
 	if (!m_PhysicsWorld->Initialize())
 		RUNE_ERROR("Failed to initialize Jolt Physics");
 	m_LuaRuntime.Initialize(&Rune::Application::Get().AssetRegistryGet());
+	m_LuaRuntime.SetPhysicsWorld(m_PhysicsWorld.get());
+	m_GameplayModule.SetPhysicsWorld(m_PhysicsWorld.get());
 
 	std::string error;
 	if (!LoadProjectFromDirectory(projectDirectory, error))
@@ -61,52 +74,81 @@ ClientLayer::~ClientLayer()
 		SaveLayouts();
 		ImGui::SetCurrentContext(previous);
 	}
+	if (auto rigWindow = m_RigEditorWindow.lock())
+	{
+		if (auto* rigLayer = rigWindow->GetLayer<RigEditorLayer>())
+			rigLayer->DetachOwner();
+	}
 	RUNE_DEBUG("Destroyed Client-Layer!");
 }
 
 void ClientLayer::OnUpdate(float ts)
 {
+	if (!m_StartupOpenRigEntity.empty())
+	{
+		auto& registry = m_Scene.RegistryGet();
+		const auto& assets = Rune::Application::Get().AssetRegistryGet();
+		const auto isRigged = [&](Rune::EntityId entity) {
+			const auto* mesh = registry.TryGet<Rune::MeshComponent>(entity);
+			const Rune::ModelAsset* model = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
+			if (!model)
+				return false;
+			for (const Rune::AssetId skeletonId : model->skeletonIds)
+			{
+				if (assets.SkeletonTryGet(skeletonId))
+					return true;
+			}
+			return false;
+		};
+		Rune::EntityId target = Rune::InvalidEntityId;
+		if (m_StartupOpenRigEntity == "*")
+		{
+			registry.EachEntity([&](Rune::EntityId entity) {
+				if (target == Rune::InvalidEntityId && isRigged(entity))
+					target = entity;
+			});
+		}
+		else
+		{
+			registry.EachEntity([&](Rune::EntityId entity) {
+				if (target != Rune::InvalidEntityId)
+					return;
+				const auto* name = registry.TryGet<Rune::NameComponent>(entity);
+				if (name && name->Name == m_StartupOpenRigEntity)
+					target = entity;
+			});
+		}
+		if (target != Rune::InvalidEntityId)
+		{
+			SelectEntity(target);
+			m_PendingRigBone = m_StartupRigBone;
+			m_PendingRigCharacterTab = m_StartupCharacterTab;
+			m_PendingRigPreviewCharacter = m_StartupPreviewCharacter;
+			OpenRigEditor(target);
+		}
+		else
+		{
+			RUNE_WARN("Editor: startup Asset Editor target '{}' was not found.", m_StartupOpenRigEntity);
+		}
+		m_StartupOpenRigEntity.clear();
+	}
 	m_Time += ts;
 	{
 		auto& assets = Rune::Application::Get().AssetRegistryGet();
 		m_AssetDrawer.Update(assets, m_Time,
 			[this](Rune::AssetId modelId, const std::string& name) { AddModelToScene(modelId, name); });
 	}
+	if (auto* window = GetOwner())
+		Rune::InputSystemGet().Update(window->GetHandle(), ts);
 	// Advance skeletal animation before stepping physics so bone colliders and
 	// constraints see the current evaluated pose in the same frame.
 	{
 		const auto& assets = Rune::Application::Get().AssetRegistryGet();
-		auto& registry = m_Scene.RegistryGet();
-		registry.EachEntity([&](Rune::EntityId entity) {
-			auto* animation = registry.TryGet<Rune::AnimationComponent>(entity);
-			if (!animation || !animation->Playing)
-				return;
-			const auto* meshComponent = registry.TryGet<Rune::MeshComponent>(entity);
-			if (!meshComponent)
-				return;
-			const Rune::ModelAsset* modelAsset = assets.ModelTryGet(meshComponent->Model);
-			if (!modelAsset)
-				return;
-
-			const Rune::AssetId clipId = animation->Animation != Rune::INVALID_ASSET_ID
-				? animation->Animation
-				: modelAsset->primaryAnimationId;
-			const Rune::AnimationAsset* clip = assets.AnimationTryGet(clipId);
-			if (!clip || clip->duration <= 0.0f)
-				return;
-
-			animation->Time += ts * animation->Speed;
-			if (animation->Loop)
-			{
-				animation->Time = std::fmod(animation->Time, clip->duration);
-				if (animation->Time < 0.0f)
-					animation->Time += clip->duration;
-			}
-			else
-			{
-				animation->Time = std::clamp(animation->Time, 0.0f, clip->duration);
-			}
-		});
+		Rune::AnimationComponentAdvance(m_Scene, assets, ts);
+		if (m_IsPlaying && m_PhysicsWorld)
+			Rune::CharacterControllersUpdate(m_Scene, assets, *m_PhysicsWorld, ts);
+		if (m_IsPlaying)
+			Rune::RigSocketAttachmentsUpdate(m_Scene, assets);
 	}
 	if (m_IsPlaying)
 	{
@@ -303,7 +345,6 @@ bool ClientLayer::LoadProjectFromDirectory(const std::filesystem::path& projectD
 	m_FocusNodeEditorRequested = false;
 	m_ContextEntity = Rune::InvalidEntityId;
 	m_OpenEntityContextMenu = false;
-	m_OpenConstraintContextMenu = false;
 	m_OpenColliderContextMenu = false;
 	ClearPhysicsSelection();
 	m_History.Clear();
@@ -349,10 +390,6 @@ Rune::EntityId ClientLayer::AddModelToScene(Rune::AssetId modelId, const std::st
 	const Rune::EntityId entity = m_Scene.CreateEntity(uniqueName, parent);
 	auto& registry = m_Scene.RegistryGet();
 	registry.Emplace<Rune::MeshComponent>(entity, Rune::MeshComponent{ modelId, true });
-	const Rune::ModelAsset* model = assets.ModelTryGet(modelId);
-	if (model && (model->primaryAnimationId != Rune::INVALID_ASSET_ID ||
-		model->primarySkeletonId != Rune::INVALID_ASSET_ID))
-		registry.Emplace<Rune::AnimationComponent>(entity);
 
 	SelectEntity(entity);
 	m_FocusViewportRequested = true;
@@ -372,9 +409,6 @@ void ClientLayer::ClearPhysicsSelection()
 {
 	m_PhysicsSelection = PhysicsSelection::None;
 	m_SelectedColliderIndex = -1;
-	m_SelectedConstraintIndex = -1;
-	m_SelectedBoneSkeletonSlot = -1;
-	m_SelectedBoneIndex = -1;
 }
 
 void ClientLayer::SelectCollider(Rune::EntityId entity, int colliderIndex)
@@ -382,29 +416,6 @@ void ClientLayer::SelectCollider(Rune::EntityId entity, int colliderIndex)
 	m_SelectedEntity = entity;
 	m_PhysicsSelection = PhysicsSelection::Collider;
 	m_SelectedColliderIndex = colliderIndex;
-	m_SelectedConstraintIndex = -1;
-	m_SelectedBoneSkeletonSlot = -1;
-	m_SelectedBoneIndex = -1;
-}
-
-void ClientLayer::SelectConstraint(Rune::EntityId entity, int constraintIndex)
-{
-	m_SelectedEntity = entity;
-	m_PhysicsSelection = PhysicsSelection::Constraint;
-	m_SelectedConstraintIndex = constraintIndex;
-	m_SelectedColliderIndex = -1;
-	m_SelectedBoneSkeletonSlot = -1;
-	m_SelectedBoneIndex = -1;
-}
-
-void ClientLayer::SelectBone(Rune::EntityId entity, int skeletonSlot, int boneIndex)
-{
-	m_SelectedEntity = entity;
-	m_PhysicsSelection = PhysicsSelection::Bone;
-	m_SelectedBoneSkeletonSlot = skeletonSlot;
-	m_SelectedBoneIndex = boneIndex;
-	m_SelectedColliderIndex = -1;
-	m_SelectedConstraintIndex = -1;
 }
 
 void ClientLayer::ValidatePhysicsSelection()
@@ -418,26 +429,6 @@ void ClientLayer::ValidatePhysicsSelection()
 		ClearPhysicsSelection();
 		return;
 	}
-	if (m_PhysicsSelection == PhysicsSelection::Bone)
-	{
-		const auto* mesh = registry.TryGet<Rune::MeshComponent>(m_SelectedEntity);
-		const Rune::ModelAsset* model = mesh
-			? Rune::Application::Get().AssetRegistryGet().ModelTryGet(mesh->Model)
-			: nullptr;
-		const Rune::SkeletonAsset* skeleton = nullptr;
-		if (model && m_SelectedBoneSkeletonSlot >= 0 &&
-			m_SelectedBoneSkeletonSlot < static_cast<int>(model->skeletonIds.size()))
-		{
-			skeleton = Rune::Application::Get().AssetRegistryGet().SkeletonTryGet(
-				model->skeletonIds[static_cast<std::size_t>(m_SelectedBoneSkeletonSlot)]);
-		}
-		if (!skeleton || m_SelectedBoneIndex < 0 ||
-			m_SelectedBoneIndex >= static_cast<int>(skeleton->joints.size()))
-		{
-			ClearPhysicsSelection();
-		}
-		return;
-	}
 	const auto* body = registry.TryGet<Rune::RigidBodyComponent>(m_SelectedEntity);
 	if (!body)
 	{
@@ -446,11 +437,6 @@ void ClientLayer::ValidatePhysicsSelection()
 	}
 	if (m_PhysicsSelection == PhysicsSelection::Collider &&
 		(m_SelectedColliderIndex < 0 || m_SelectedColliderIndex >= static_cast<int>(body->Colliders.size())))
-	{
-		ClearPhysicsSelection();
-	}
-	else if (m_PhysicsSelection == PhysicsSelection::Constraint &&
-		(m_SelectedConstraintIndex < 0 || m_SelectedConstraintIndex >= static_cast<int>(body->Constraints.size())))
 	{
 		ClearPhysicsSelection();
 	}
@@ -485,10 +471,21 @@ void ClientLayer::PlayScene()
 	m_Scene.RegistryGet().EachEntity([&](Rune::EntityId entity) {
 		if (auto* animation = m_Scene.RegistryGet().TryGet<Rune::AnimationComponent>(entity);
 			animation && animation->Playing)
+		{
 			animation->Time = 0.0f;
+			animation->PhysicsOverrides.clear();
+			animation->ActiveEvents.clear();
+			animation->PreviousState.clear();
+			animation->PreviousTime = 0.0f;
+			animation->TransitionElapsed = 0.0f;
+			animation->TransitionDuration = 0.0f;
+			if (!animation->States.empty())
+				animation->CurrentState = animation->States.front().Name;
+		}
 	});
 	m_IsPlaying = true;
 	m_PhysicsPaused = false;
+	Rune::InputSystemGet().Reset();
 	m_GuiInput.ResetDrag();
 	m_LuaRuntime.BeginPlay(m_Scene);
 	m_GameplayModule.BeginPlay(m_Scene);

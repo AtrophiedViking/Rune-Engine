@@ -65,12 +65,61 @@ namespace Rune
 		std::vector<std::pair<AssetId, std::string>> TextureEntriesGet() const;
 		const TextureAsset& DefaultTextureGet() const { return m_DefaultTexture; }
 		const MaterialAsset* MaterialTryGet(AssetId h) const;
+		// Loaded materials in stable AssetId order: (id, human-readable name).
+		std::vector<std::pair<AssetId, std::string>> MaterialEntriesGet() const;
+		bool MaterialSet(AssetId h, const MaterialAsset& material);
+		// Loaded skeletons in stable AssetId order: (id, human-readable name).
+		std::vector<std::pair<AssetId, std::string>> SkeletonEntriesGet() const;
 		const SkeletonAsset* SkeletonTryGet(AssetId h) const;
 		const SkeletonAsset& SkeletonGet(AssetId h) const;
+		// Replaces a whole skeleton asset (used by rig undo/redo).
+		bool SkeletonSet(AssetId h, const SkeletonAsset& skeleton);
 		// Reparents a joint inside a skeleton asset and rebuilds evaluation order.
 		bool SkeletonBoneReparent(AssetId h, int boneIndex, int newParentIndex, const glm::mat4& newLocalOffset);
+		// Appends an editor-created deform joint and returns its joint index.
+		int SkeletonBoneAdd(AssetId h, const std::string& name, int parentIndex, const glm::mat4& localBind);
+		// Appends a non-deforming control joint and returns its joint index.
+		int SkeletonControlBoneAdd(AssetId h, const std::string& name, int parentIndex, const glm::mat4& localBind);
+		// Updates an editor-created joint's name, parent, and effective local bind.
+		bool SkeletonBoneUpdate(AssetId h, int boneIndex, const std::string& name,
+			int parentIndex, const glm::mat4& localBind);
+		// Updates a control joint's name, parent, and effective local bind transform.
+		bool SkeletonControlBoneUpdate(AssetId h, int boneIndex, const std::string& name,
+			int parentIndex, const glm::mat4& localBind);
+		// Renames any joint. Empty names are rejected.
+		bool SkeletonBoneRename(AssetId h, int boneIndex, const std::string& name);
+		// Marks any joint as a non-deforming control bone or restores it to deform.
+		bool SkeletonBoneControlSet(AssetId h, int boneIndex, bool control);
+		// Sets the bind transform of any control joint without changing its parent.
+		bool SkeletonBoneBindSet(AssetId h, int boneIndex, const glm::mat4& localBind);
+		// Replaces the direct input bindings on a control joint.
+		bool SkeletonBoneControlBindingsSet(AssetId h, int boneIndex, const std::vector<SkeletonControlBinding>& bindings);
+		// Deletes an editor-created joint and its editable descendants. Writes
+		// old -> new joint indices (-1 for removed) when oldToNew is provided.
+		bool SkeletonBoneRemove(AssetId h, int boneIndex, std::vector<int>* oldToNew = nullptr);
+		bool SkeletonBoneRemovable(AssetId h, int boneIndex) const;
+		int SkeletonIkSolverAdd(AssetId h, const SkeletonIkSolver& solver);
+		bool SkeletonIkSolverUpdate(AssetId h, int solverIndex, const SkeletonIkSolver& solver);
+		bool SkeletonIkSolverRemove(AssetId h, int solverIndex);
+		int SkeletonRigConstraintAdd(AssetId h, const SkeletonRigConstraint& constraint);
+		bool SkeletonRigConstraintUpdate(AssetId h, int index, const SkeletonRigConstraint& constraint);
+		bool SkeletonRigConstraintRemove(AssetId h, int index);
+		int SkeletonSocketAdd(AssetId h, const SkeletonSocket& socket);
+		bool SkeletonSocketUpdate(AssetId h, int index, const SkeletonSocket& socket);
+		bool SkeletonSocketRemove(AssetId h, int index);
 		const AnimationAsset* AnimationTryGet(AssetId h) const;
 		const AnimationAsset& AnimationGet(AssetId h) const;
+		// Appends a generated animation (e.g. retargeted clip) and attaches it to
+		// the model's animation list so it appears in editor clip pickers and
+		// project saves. Returns INVALID_ASSET_ID when the model is unavailable.
+		AssetId AnimationAdd(AssetId modelId, AnimationAsset animation);
+		// All loaded clips in stable AssetId order: (id, human-readable label).
+		std::vector<std::pair<AssetId, std::string>> AnimationEntriesGet() const;
+		bool AnimationSet(AssetId h, const AnimationAsset& animation);
+		// Duplicates a clip as an editor-generated asset attached to the model.
+		AssetId AnimationDuplicate(AssetId modelId, AssetId animationId);
+		// Removes an editor-generated clip from its owner model and clears its slot.
+		bool AnimationRemoveGenerated(AssetId modelId, AssetId animationId);
 
 		// Lua scripts and node graph scripts (compiled to Lua on save) are
 		// authored under Assets/Scripts and attached through ScriptComponent.

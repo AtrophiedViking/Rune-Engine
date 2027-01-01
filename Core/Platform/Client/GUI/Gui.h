@@ -89,6 +89,8 @@ public:
     GuiStylePreset StylePresetGet() const { return m_StylePreset; }
     void ColorPaletteSet(GuiColorPalette palette);
     void StylePresetSet(GuiStylePreset style);
+    // Applies another context's theme without changing or persisting this one.
+    void ThemeCopyFrom(const Gui& source);
 
     // Custom palette: derived from a background and an accent color. Activate
     // seeds the colors from the active preset on first use; Set applies live.

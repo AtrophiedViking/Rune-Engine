@@ -18,10 +18,14 @@ namespace Rune
 // Standalone player layer used by shipped projects: loads project.rune from the
 // project folder and renders its main scene full-window with the scene camera,
 // skeletal animation and physics running. Press Escape or close the window to quit.
+bool GameLayerQaFailed();
+
 class GameLayer : public Rune::Layer
 {
 public:
-	explicit GameLayer(const std::filesystem::path& projectDirectory);
+	explicit GameLayer(const std::filesystem::path& projectDirectory,
+		const std::string& qaScenario = std::string(),
+		const std::string& qaReportPath = std::string());
 	~GameLayer() override;
 
 	void OnUpdate(float ts) override;
@@ -32,6 +36,7 @@ public:
 private:
 	void RenderGameView();
 	void RenderLoadError();
+	void RunCharacterQa();
 
 	std::filesystem::path m_ProjectDirectory;
 	Rune::ProjectFile m_Project;
@@ -43,5 +48,8 @@ private:
 	VkDescriptorSet m_ViewportTexture = VK_NULL_HANDLE;
 	std::string m_LoadError;
 	bool m_Loaded = false;
+	bool m_QaDone = false;
 	float m_Time = 0.0f;
+	std::string m_QaScenario;
+	std::string m_QaReportPath;
 };

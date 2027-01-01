@@ -8,6 +8,8 @@
 
 namespace Rune
 {
+	class PhysicsWorld;
+
 	// Embedded Lua runtime (Lua 5.4 + sol2). Entity scripts are .lua files loaded
 	// from AssetRegistry; each file returns a table with optional methods:
 	//
@@ -40,6 +42,7 @@ namespace Rune
 		void EndPlay();
 		void Update(Scene& scene, float deltaTime);
 		bool IsPlaying() const;
+		void SetPhysicsWorld(PhysicsWorld* physics);
 
 		// Drops all compiled definitions and instances; the next Update / BeginPlay
 		// reloads them from disk.

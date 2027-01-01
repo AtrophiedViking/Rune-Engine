@@ -4,6 +4,7 @@
 #include <fastgltf/core.hpp>
 #include <fastgltf/glm_element_traits.hpp>
 #include <fastgltf/tools.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -44,6 +45,73 @@ namespace Rune
 			}
 
 			return glm::mat4(1.0f);
+		}
+
+		void GeneratePrimitiveTangents(std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices,
+			std::uint32_t vertexStart, std::uint32_t vertexCount,
+			std::uint32_t firstIndex, std::uint32_t indexCount, const glm::vec3& fallbackNormal)
+		{
+			if (vertexCount == 0 || indexCount < 3)
+				return;
+
+			std::vector<glm::vec3> tangentAccum(vertexCount, glm::vec3(0.0f));
+			std::vector<glm::vec3> bitangentAccum(vertexCount, glm::vec3(0.0f));
+			const std::uint32_t triangleCount = indexCount / 3u;
+			for (std::uint32_t triangle = 0; triangle < triangleCount; ++triangle)
+			{
+				const std::uint32_t base = firstIndex + triangle * 3u;
+				if (base + 2u >= indices.size())
+					break;
+				const std::uint32_t i0 = indices[base] - vertexStart;
+				const std::uint32_t i1 = indices[base + 1u] - vertexStart;
+				const std::uint32_t i2 = indices[base + 2u] - vertexStart;
+				if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
+					continue;
+
+				const Vertex& v0 = vertices[vertexStart + i0];
+				const Vertex& v1 = vertices[vertexStart + i1];
+				const Vertex& v2 = vertices[vertexStart + i2];
+				const glm::vec3 edge1 = v1.position - v0.position;
+				const glm::vec3 edge2 = v2.position - v0.position;
+				const glm::vec2 delta1 = v1.texCoord - v0.texCoord;
+				const glm::vec2 delta2 = v2.texCoord - v0.texCoord;
+				const float det = delta1.x * delta2.y - delta2.x * delta1.y;
+				if (std::abs(det) < 1e-12f)
+					continue;
+				const float invDet = 1.0f / det;
+				const glm::vec3 tangent = (edge1 * delta2.y - edge2 * delta1.y) * invDet;
+				const glm::vec3 bitangent = (edge2 * delta1.x - edge1 * delta2.x) * invDet;
+				tangentAccum[i0] += tangent;
+				tangentAccum[i1] += tangent;
+				tangentAccum[i2] += tangent;
+				bitangentAccum[i0] += bitangent;
+				bitangentAccum[i1] += bitangent;
+				bitangentAccum[i2] += bitangent;
+			}
+
+			for (std::uint32_t i = 0; i < vertexCount; ++i)
+			{
+				Vertex& vertex = vertices[vertexStart + i];
+				const float normalLength = glm::dot(vertex.normal, vertex.normal);
+				const glm::vec3 normal = normalLength > 1e-12f
+					? vertex.normal / std::sqrt(normalLength)
+					: fallbackNormal;
+				// Gram-Schmidt removes the normal component left by per-triangle accumulation.
+				glm::vec3 tangent = tangentAccum[i] - normal * glm::dot(normal, tangentAccum[i]);
+				float tangentLength = glm::dot(tangent, tangent);
+				if (tangentLength < 1e-12f)
+				{
+					const glm::vec3 helper = std::abs(normal.y) < 0.99f
+						? glm::vec3(0.0f, 1.0f, 0.0f)
+						: glm::vec3(1.0f, 0.0f, 0.0f);
+					tangent = glm::normalize(glm::cross(helper, normal));
+					vertex.tangent = glm::vec4(tangent, 1.0f);
+					continue;
+				}
+				tangent /= std::sqrt(tangentLength);
+				const float handedness = glm::dot(glm::cross(normal, tangent), bitangentAccum[i]) < 0.0f ? -1.0f : 1.0f;
+				vertex.tangent = glm::vec4(tangent, handedness);
+			}
 		}
 
 		bool ExtractDataSource(const fastgltf::Asset& asset, const fastgltf::DataSource& source,
@@ -655,8 +723,10 @@ namespace Rune
 									localVertices[vertexStartOffset + index].normal = normal;
 							});
 					}
+					bool hasAuthoredTangents = false;
 					if (const auto attribute = primitive.findAttribute("TANGENT"); attribute != primitive.attributes.end())
 					{
+						hasAuthoredTangents = true;
 						const auto& accessor = asset.accessors[attribute->accessorIndex];
 						fastgltf::iterateAccessorWithIndex<glm::vec4>(asset, accessor,
 							[&](const glm::vec4& tangent, std::size_t index) {
@@ -718,6 +788,12 @@ namespace Rune
 						subPrimitive.indexCount = static_cast<std::uint32_t>(vertexCount);
 						for (std::uint32_t i = 0; i < vertexCount; ++i)
 							localIndices.push_back(vertexStartOffset + i);
+					}
+					if (!hasAuthoredTangents)
+					{
+						GeneratePrimitiveTangents(localVertices, localIndices,
+							vertexStartOffset, static_cast<std::uint32_t>(vertexCount),
+							subPrimitive.firstIndex, subPrimitive.indexCount, glm::vec3(0.0f, 0.0f, 1.0f));
 					}
 					if (vertexCount > 0)
 					{

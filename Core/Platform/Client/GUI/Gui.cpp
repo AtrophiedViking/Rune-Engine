@@ -874,6 +874,24 @@ void Gui::CustomColorsReset()
     CustomColorsSet(ImVec4(0.118f, 0.122f, 0.141f, 1.0f), ImVec4(0.431f, 0.659f, 1.0f, 1.0f));
 }
 
+void Gui::ThemeCopyFrom(const Gui& source)
+{
+    m_ColorPalette = source.m_ColorPalette;
+    m_StylePreset = source.m_StylePreset;
+    m_CustomBackground = source.m_CustomBackground;
+    m_CustomAccent = source.m_CustomAccent;
+    m_CustomHasColors = source.m_CustomHasColors;
+
+    ImGuiContext* previousContext = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(m_Context);
+    if (m_ColorPalette == GuiColorPalette::Custom)
+        ApplyCustomPalette(m_CustomBackground, m_CustomAccent);
+    else
+        GuiColorPaletteApply(m_ColorPalette);
+    GuiStylePresetApply(m_StylePreset);
+    ImGui::SetCurrentContext(previousContext);
+}
+
 void Gui::ThemeSave()
 {
     if (m_ThemeFile.empty())
@@ -940,8 +958,7 @@ void Gui::RenderToCmdBuffer(VkCommandBuffer cmdBuffer)
 
     // Get rendered draw data from ImGui
     ImDrawData* drawData = ImGui::GetDrawData();
-
-    if (!drawData || drawData->CmdListsCount == 0) {
+    if (!drawData || drawData->CmdLists.Size == 0) {
         return; // Nothing to render
     }
 

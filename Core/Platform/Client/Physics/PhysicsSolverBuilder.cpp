@@ -1,4 +1,5 @@
-#include "RagdollBuilder.h"
+#include "PhysicsSolverBuilder.h"
+#include "PhysicsSolverUtils.h"
 #include "PhysicsColliderUtils.h"
 #include "Animation/AnimationSampler.h"
 #include "Assets/AssetRegistry.h"
@@ -69,16 +70,7 @@ namespace Rune
 				return nullptr;
 
 			const auto* animation = registry.TryGet<AnimationComponent>(entity);
-			const AssetId clipId = animation && animation->Animation != INVALID_ASSET_ID
-				? animation->Animation
-				: model->primaryAnimationId;
-			const AnimationAsset* clip = assets.AnimationTryGet(clipId);
-			EvaluateSkeletonJointWorldMatrices(
-				*skeleton,
-				clip,
-				animation ? animation->Time : 0.0f,
-				animation ? &animation->BoneOverrides : nullptr,
-				outJointWorlds);
+			EvaluateSkeletonJointWorldMatrices(*skeleton, animation, model, assets, outJointWorlds);
 			return skeleton;
 		}
 
@@ -90,7 +82,7 @@ namespace Rune
 			return size > 0.001f ? size : 1.0f;
 		}
 
-		void FitColliderShape(
+		void FitCapsuleOrSphere(
 			ColliderData& collider,
 			const SkeletonAsset& skeleton,
 			int jointIndex,
@@ -99,7 +91,9 @@ namespace Rune
 		{
 			if (jointIndex < 0 || jointIndex >= static_cast<int>(skeleton.joints.size()) ||
 				jointIndex >= static_cast<int>(jointWorlds.size()))
+			{
 				return;
+			}
 
 			const glm::vec3 jointPosition(jointWorlds[static_cast<std::size_t>(jointIndex)][3]);
 			const glm::quat jointRotation = RotationQuatGet(jointWorlds[static_cast<std::size_t>(jointIndex)]);
@@ -134,15 +128,14 @@ namespace Rune
 				const glm::quat orientation = RotationAlignPositiveY(direction);
 
 				collider.Shape = ColliderType::Capsule;
+				collider.HullPoints.clear();
 				collider.Radius = radius;
-				// Capsule spans the bone segment from joint to child joint.
 				collider.Height = (std::max)(length + 2.0f * radius, 2.0f * radius + 0.01f);
 				collider.LocalPosition = deltaLocal * 0.5f;
 				collider.LocalRotation = TransformRotationDegreesGet(orientation);
 				return;
 			}
 
-			// Leaf bone: fit a sphere around the joint.
 			float referenceLength = 0.0f;
 			const std::int32_t parent = skeleton.joints[static_cast<std::size_t>(jointIndex)].parent;
 			if (parent >= 0 && parent < static_cast<int>(jointWorlds.size()))
@@ -155,14 +148,39 @@ namespace Rune
 				(std::max)(0.01f, modelScale * 0.005f),
 				(std::max)(0.02f, modelScale * 0.04f));
 			collider.Shape = ColliderType::Sphere;
+			collider.HullPoints.clear();
 			collider.Radius = radius;
 			collider.Height = radius * 2.0f;
 			collider.LocalPosition = glm::vec3(0.0f);
 			collider.LocalRotation = glm::vec3(0.0f);
 		}
+
+		bool ConstraintConnectsBones(
+			const RigidBodyComponent& body,
+			EntityId entity,
+			int skeletonSlot,
+			int firstBone,
+			int secondBone)
+		{
+			for (const PhysicsConstraint& constraint : body.Constraints)
+			{
+				if (constraint.BodyA.Entity != entity || constraint.BodyB.Entity != entity ||
+					!constraint.BodyA.IsBone() || !constraint.BodyB.IsBone() ||
+					constraint.BodyA.SkeletonSlot != skeletonSlot ||
+					constraint.BodyB.SkeletonSlot != skeletonSlot)
+				{
+					continue;
+				}
+				const int a = constraint.BodyA.BoneIndex;
+				const int b = constraint.BodyB.BoneIndex;
+				if ((a == firstBone && b == secondBone) || (a == secondBone && b == firstBone))
+					return true;
+			}
+			return false;
+		}
 	}
 
-	bool RagdollFitColliderToBone(
+	bool PhysicsFitColliderToBone(
 		const Scene& scene,
 		const AssetRegistry& assets,
 		EntityId entity,
@@ -170,94 +188,97 @@ namespace Rune
 	{
 		if (collider.Target != ColliderTarget::Bone)
 			return false;
+
+		if (collider.Shape == ColliderType::ConvexHull)
+		{
+			if (PhysicsColliderHullFit(scene, assets, entity, collider))
+				return true;
+			// No usable weighted geometry for this bone: fall back to a fitted
+			// capsule/sphere instead of leaving an empty hull.
+			collider.Shape = ColliderType::Capsule;
+		}
+
 		const ModelAsset* model = nullptr;
 		std::vector<glm::mat4> jointWorlds;
 		const SkeletonAsset* skeleton = EntitySkeletonGet(scene, assets, entity, collider.SkeletonSlot, model, jointWorlds);
 		if (!skeleton)
 			return false;
-		FitColliderShape(collider, *skeleton, collider.BoneIndex, jointWorlds, ModelScaleGet(model));
+		FitCapsuleOrSphere(collider, *skeleton, collider.BoneIndex, jointWorlds, ModelScaleGet(model));
 		return true;
 	}
 
-	RagdollBuildResult RagdollBuild(
+	PhysicsSolverBuildResult PhysicsSolverBuild(
 		Scene& scene,
 		const AssetRegistry& assets,
 		EntityId entity,
-		int skeletonSlot)
+		int solverIndex)
 	{
-		RagdollBuildResult result{};
+		PhysicsSolverBuildResult result{};
 		auto& registry = scene.RegistryGet();
 		auto* body = registry.TryGet<RigidBodyComponent>(entity);
-		if (!body)
-			body = &registry.Emplace<RigidBodyComponent>(entity);
-
-		const ModelAsset* model = nullptr;
-		std::vector<glm::mat4> jointWorlds;
-		const SkeletonAsset* skeleton = EntitySkeletonGet(scene, assets, entity, skeletonSlot, model, jointWorlds);
-		if (!skeleton || jointWorlds.size() != skeleton->joints.size() || skeleton->joints.empty())
+		if (!body || solverIndex < 0 || solverIndex >= static_cast<int>(body->Solvers.size()))
 			return result;
 
-		const int resolvedSlot = [&]() {
-			const auto* mesh = registry.TryGet<MeshComponent>(entity);
-			const ModelAsset* localModel = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
-			if (localModel && skeletonSlot >= 0 && skeletonSlot < static_cast<int>(localModel->skeletonIds.size()))
-				return skeletonSlot;
-			return 0;
-		}();
-		const float modelScale = ModelScaleGet(model);
-		const int jointCount = static_cast<int>(skeleton->joints.size());
+		const PhysicsSolver& solver = body->Solvers[static_cast<std::size_t>(solverIndex)];
+		if (!solver.Enabled)
+			return result;
 
-		// Preserve entity colliders and bone colliders belonging to other
-		// skeletons, while replacing the bone colliders/constraints generated for
-		// this skeleton slot.
-		std::vector<ColliderData> colliders;
-		colliders.reserve(body->Colliders.size() + static_cast<std::size_t>(jointCount));
-		std::vector<int> colliderRemap(body->Colliders.size(), -1);
-		for (int index = 0; index < static_cast<int>(body->Colliders.size()); ++index)
+		const SkeletonAsset* skeleton = nullptr;
+		const ModelAsset* model = nullptr;
+		if (const auto* mesh = registry.TryGet<MeshComponent>(entity))
+			model = assets.ModelTryGet(mesh->Model);
+		if (!model || solver.SkeletonSlot < 0 ||
+			solver.SkeletonSlot >= static_cast<int>(model->skeletonIds.size()))
 		{
-			const ColliderData& collider = body->Colliders[static_cast<std::size_t>(index)];
-			if (collider.Target == ColliderTarget::Bone && collider.SkeletonSlot == resolvedSlot)
-				continue;
-			colliderRemap[static_cast<std::size_t>(index)] = static_cast<int>(colliders.size());
-			colliders.push_back(collider);
+			return result;
+		}
+		skeleton = assets.SkeletonTryGet(model->skeletonIds[static_cast<std::size_t>(solver.SkeletonSlot)]);
+		if (!skeleton || skeleton->joints.empty())
+			return result;
+
+		std::vector<int> solverBones;
+		PhysicsSolverBoneIndicesGet(*skeleton, solver, solver.SkeletonSlot, solverBones);
+		if (solverBones.empty())
+			return result;
+
+		std::vector<glm::mat4> jointWorlds;
+		EntitySkeletonGet(scene, assets, entity, solver.SkeletonSlot, model, jointWorlds);
+		if (jointWorlds.size() != skeleton->joints.size())
+		{
+			const auto* animation = registry.TryGet<AnimationComponent>(entity);
+			EvaluateSkeletonJointWorldMatrices(*skeleton, animation, model, assets, jointWorlds);
 		}
 
-		auto remapEndpoint = [&](PhysicsBodyRef& ref) -> bool {
-			if (ref.Entity != entity || ref.Collider < 0)
-				return true;
-			if (ref.Collider >= static_cast<int>(colliderRemap.size()))
-				return false;
-			const int mapped = colliderRemap[static_cast<std::size_t>(ref.Collider)];
-			if (mapped < 0)
-				return false;
-			ref.Collider = mapped;
-			return true;
-		};
-
-		std::vector<PhysicsConstraint> constraints;
-		constraints.reserve(body->Constraints.size() + static_cast<std::size_t>(jointCount));
-		for (PhysicsConstraint constraint : body->Constraints)
+		// Add one mesh-fitted convex hull collider per solver bone that has none.
+		for (const int jointIndex : solverBones)
 		{
-			if (!remapEndpoint(constraint.BodyA) || !remapEndpoint(constraint.BodyB))
+			bool hasCollider = false;
+			for (const ColliderData& collider : body->Colliders)
+			{
+				if (collider.Target == ColliderTarget::Bone &&
+					collider.SkeletonSlot == solver.SkeletonSlot &&
+					collider.BoneIndex == jointIndex)
+				{
+					hasCollider = true;
+					break;
+				}
+			}
+			if (hasCollider)
 				continue;
-			constraints.push_back(std::move(constraint));
-		}
 
-		std::vector<int> jointCollider(static_cast<std::size_t>(jointCount), -1);
-		for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
-		{
 			ColliderData collider;
-			collider.Name = skeleton->joints[static_cast<std::size_t>(jointIndex)].name + " Collider";
+			const std::string boneName = skeleton->joints[static_cast<std::size_t>(jointIndex)].name;
+			collider.Name = (boneName.empty() ? "Bone " + std::to_string(jointIndex) : boneName) + " Hull";
 			collider.Target = ColliderTarget::Bone;
-			collider.SkeletonSlot = resolvedSlot;
+			collider.SkeletonSlot = solver.SkeletonSlot;
 			collider.BoneIndex = jointIndex;
-			FitColliderShape(collider, *skeleton, jointIndex, jointWorlds, modelScale);
-			jointCollider[static_cast<std::size_t>(jointIndex)] = static_cast<int>(colliders.size());
-			colliders.push_back(std::move(collider));
+			collider.Shape = ColliderType::ConvexHull;
+			PhysicsFitColliderToBone(scene, assets, entity, collider);
+			body->Colliders.push_back(std::move(collider));
 			++result.BoneColliders;
 		}
 
-		// Priority increases toward the root, matching Jolt's ragdoll solver setup.
+		const int jointCount = static_cast<int>(skeleton->joints.size());
 		std::vector<int> subtreeHeight(static_cast<std::size_t>(jointCount), 0);
 		for (int jointIndex = jointCount - 1; jointIndex >= 0; --jointIndex)
 		{
@@ -270,41 +291,43 @@ namespace Rune
 			}
 		}
 
-		for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
+		// Connect each solver bone to its parent, including a parent outside the
+		// solver (which remains a kinematic anchor body).
+		for (const int jointIndex : solverBones)
 		{
 			const int parent = skeleton->joints[static_cast<std::size_t>(jointIndex)].parent;
-			if (parent < 0 || parent >= jointCount)
+			if (parent < 0 || parent >= jointCount || parent == jointIndex)
 				continue;
-			const int parentCollider = jointCollider[static_cast<std::size_t>(parent)];
-			const int childCollider = jointCollider[static_cast<std::size_t>(jointIndex)];
-			if (parentCollider < 0 || childCollider < 0)
+			if (ConstraintConnectsBones(*body, entity, solver.SkeletonSlot, parent, jointIndex))
 				continue;
+			if (parent >= static_cast<int>(jointWorlds.size()) ||
+				jointIndex >= static_cast<int>(jointWorlds.size()))
+			{
+				continue;
+			}
 
-			const glm::mat4 bodyParent = jointWorlds[static_cast<std::size_t>(parent)] *
-				PhysicsColliderLocalTransformGet(colliders[static_cast<std::size_t>(parentCollider)]);
-			const glm::mat4 bodyChild = jointWorlds[static_cast<std::size_t>(jointIndex)] *
-				PhysicsColliderLocalTransformGet(colliders[static_cast<std::size_t>(childCollider)]);
-			const glm::vec3 pivotWorld(jointWorlds[static_cast<std::size_t>(jointIndex)][3]);
-			const glm::vec3 anchorP = glm::vec3(glm::inverse(bodyParent) * glm::vec4(pivotWorld, 1.0f));
-			const glm::vec3 anchorC = glm::vec3(glm::inverse(bodyChild) * glm::vec4(pivotWorld, 1.0f));
+			const glm::mat4& parentBoneWorld = jointWorlds[static_cast<std::size_t>(parent)];
+			const glm::mat4& childBoneWorld = jointWorlds[static_cast<std::size_t>(jointIndex)];
+			const glm::vec3 pivotWorld(childBoneWorld[3]);
+			const glm::vec3 anchorP = glm::vec3(glm::inverse(parentBoneWorld) * glm::vec4(pivotWorld, 1.0f));
+			const glm::vec3 anchorC = glm::vec3(glm::inverse(childBoneWorld) * glm::vec4(pivotWorld, 1.0f));
 
-			glm::vec3 direction = glm::vec3(jointWorlds[static_cast<std::size_t>(jointIndex)][3]) -
-				glm::vec3(jointWorlds[static_cast<std::size_t>(parent)][3]);
+			glm::vec3 direction = glm::vec3(childBoneWorld[3]) - glm::vec3(parentBoneWorld[3]);
 			if (glm::length(direction) < 0.000001f)
-				direction = glm::vec3(bodyParent * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
+				direction = glm::vec3(parentBoneWorld * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
 			direction = glm::length(direction) > 0.000001f
 				? glm::normalize(direction)
 				: glm::vec3(0.0f, 1.0f, 0.0f);
-			const glm::quat bodyParentRotation = RotationQuatGet(bodyParent);
-			glm::vec3 axisLocal = glm::inverse(bodyParentRotation) * direction;
+			const glm::quat parentBoneRotation = RotationQuatGet(parentBoneWorld);
+			glm::vec3 axisLocal = glm::inverse(parentBoneRotation) * direction;
 			axisLocal = glm::length(axisLocal) > 0.000001f ? glm::normalize(axisLocal) : glm::vec3(0.0f, 1.0f, 0.0f);
 
 			PhysicsConstraint constraint;
 			constraint.Name = skeleton->joints[static_cast<std::size_t>(parent)].name + " -> " +
 				skeleton->joints[static_cast<std::size_t>(jointIndex)].name;
 			constraint.Type = ConstraintType::SwingTwist;
-			constraint.BodyA = PhysicsBodyRef{ entity, parentCollider };
-			constraint.BodyB = PhysicsBodyRef{ entity, childCollider };
+			constraint.BodyA = PhysicsBodyRef::BoneTarget(entity, solver.SkeletonSlot, parent);
+			constraint.BodyB = PhysicsBodyRef::BoneTarget(entity, solver.SkeletonSlot, jointIndex);
 			constraint.LocalAnchorA = anchorP;
 			constraint.LocalAnchorB = anchorC;
 			constraint.Axis = axisLocal;
@@ -313,13 +336,10 @@ namespace Rune
 			constraint.LimitsMax = 35.0f;
 			constraint.Friction = 0.05f;
 			constraint.Priority = subtreeHeight[static_cast<std::size_t>(jointIndex)] + 1;
-			constraints.push_back(std::move(constraint));
+			body->Constraints.push_back(std::move(constraint));
 			++result.Constraints;
 		}
 
-		body->Colliders = std::move(colliders);
-		body->Constraints = std::move(constraints);
-		body->Ragdoll = true;
 		return result;
 	}
 }

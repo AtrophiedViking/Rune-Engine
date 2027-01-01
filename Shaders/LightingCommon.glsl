@@ -67,8 +67,9 @@ const int ALPHA_MODE_MASK = 1;
 const int ALPHA_MODE_BLEND = 2;
 
 // Opaque-pass MRT outputs feeding the screen-space GI pass. Transparent
-// pipelines are compiled with TRANSPARENT_PASS and omit these outputs.
-#ifndef TRANSPARENT_PASS
+// pipelines are compiled with TRANSPARENT_PASS and depth-only pipelines with
+// DEPTH_ONLY_PASS; both omit these outputs.
+#if !defined(TRANSPARENT_PASS) && !defined(DEPTH_ONLY_PASS)
 layout(location = 1) out vec4 gbufferNormalRoughness;
 layout(location = 2) out vec4 gbufferAlbedoMetallic;
 layout(location = 3) out vec4 gbufferOcclusion;
@@ -143,6 +144,47 @@ vec2 MaterialUvGet(int slot)
     return vec2(c * scaled.x - s * scaled.y, s * scaled.x + c * scaled.y) + material.textureUv[slot].xy;
 }
 
+// Builds an orthonormal tangent basis for normal mapping. Vertex tangents are
+// used when present; derivative and orthonormal fallbacks keep meshes without
+// authored tangents free of degenerate basis vectors.
+void NormalBasisGet(vec3 geometricNormal, vec2 uv, out vec3 tangent, out vec3 bitangent)
+{
+    tangent = inTangent;
+    bitangent = inBitangent;
+    if (dot(tangent, tangent) < 1e-10 || dot(bitangent, bitangent) < 1e-10)
+    {
+        vec3 dp1 = dFdx(inWorldPosition);
+        vec3 dp2 = dFdy(inWorldPosition);
+        vec2 duv1 = dFdx(uv);
+        vec2 duv2 = dFdy(uv);
+        float det = duv1.x * duv2.y - duv2.x * duv1.y;
+        if (abs(det) > 1e-12)
+        {
+            tangent = (dp1 * duv2.y - dp2 * duv1.y) / det;
+            bitangent = (dp2 * duv1.x - dp1 * duv2.x) / det;
+        }
+        else
+        {
+            vec3 helper = abs(geometricNormal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            tangent = normalize(cross(helper, geometricNormal));
+            bitangent = cross(geometricNormal, tangent);
+        }
+    }
+
+    tangent -= geometricNormal * dot(geometricNormal, tangent);
+    float tangentLength = dot(tangent, tangent);
+    if (tangentLength < 1e-10)
+    {
+        vec3 helper = abs(geometricNormal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        tangent = normalize(cross(helper, geometricNormal));
+        bitangent = cross(geometricNormal, tangent);
+        return;
+    }
+    tangent /= sqrt(tangentLength);
+    float handedness = dot(cross(geometricNormal, tangent), bitangent) < 0.0 ? -1.0 : 1.0;
+    bitangent = cross(geometricNormal, tangent) * handedness;
+}
+
 Surface SurfaceGet()
 {
     // Double-sided materials render both winding orders; flip the geometric normal
@@ -154,19 +196,23 @@ Surface SurfaceGet()
     vec3 normal = geometricNormal;
     if (MaterialHasTexture(SLOT_NORMAL))
     {
-        vec3 sampledNormal = texture(normalTexture, MaterialUvGet(SLOT_NORMAL)).xyz * 2.0 - 1.0;
+        vec2 normalUv = MaterialUvGet(SLOT_NORMAL);
+        vec3 sampledNormal = texture(normalTexture, normalUv).xyz * 2.0 - 1.0;
         sampledNormal.xy *= material.normalScale;
-        vec3 tangent = normalize(inTangent);
-        vec3 bitangent = normalize(inBitangent);
+        vec3 tangent;
+        vec3 bitangent;
+        NormalBasisGet(geometricNormal, normalUv, tangent, bitangent);
         normal = normalize(tangent * sampledNormal.x + bitangent * sampledNormal.y + geometricNormal * sampledNormal.z);
     }
 
     vec3 clearcoatNormal = geometricNormal;
     if (MaterialHasTexture(SLOT_CLEARCOAT_NORMAL))
     {
-        vec3 sampledNormal = texture(clearcoatNormalTexture, MaterialUvGet(SLOT_CLEARCOAT_NORMAL)).xyz * 2.0 - 1.0;
-        vec3 tangent = normalize(inTangent);
-        vec3 bitangent = normalize(inBitangent);
+        vec2 clearcoatUv = MaterialUvGet(SLOT_CLEARCOAT_NORMAL);
+        vec3 sampledNormal = texture(clearcoatNormalTexture, clearcoatUv).xyz * 2.0 - 1.0;
+        vec3 tangent;
+        vec3 bitangent;
+        NormalBasisGet(geometricNormal, clearcoatUv, tangent, bitangent);
         clearcoatNormal = normalize(tangent * sampledNormal.x + bitangent * sampledNormal.y + geometricNormal * sampledNormal.z);
     }
 
@@ -286,7 +332,7 @@ bool SurfaceAlphaDiscard(Surface surface)
 // target 3 = baked occlusion + unlit flag.
 void GbufferWrite(Surface surface)
 {
-#ifndef TRANSPARENT_PASS
+#if !defined(TRANSPARENT_PASS) && !defined(DEPTH_ONLY_PASS)
     gbufferNormalRoughness = vec4(normalize(surface.normal) * 0.5 + 0.5, clamp(surface.roughness, 0.02, 1.0));
     gbufferAlbedoMetallic = vec4(clamp(surface.baseColor, 0.0, 1.0), clamp(surface.metallic, 0.0, 1.0));
     gbufferOcclusion = vec4(clamp(surface.occlusion, 0.0, 1.0), material.unlit != 0 ? 1.0 : 0.0, 0.0, 1.0);

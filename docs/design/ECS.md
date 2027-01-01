@@ -35,16 +35,17 @@ Rune Engine's ECS is a lightweight, reflection-free registry and scene layer in 
 | `CameraComponent` | `FieldOfView`, `NearClip`, `FarClip`, `Primary` | Scene camera; Play/viewport uses `SceneCameraGet`. |
 | `LightComponent` | `Direction`, `Color`, `Intensity` | Directional light used by renderer (up to 8 active). |
 | `MeshComponent` | `Model` (`AssetId`), `Visible`, `MaterialOverrides` | Instances a `ModelAsset`; `MaterialOverride { AssetId Material; MaterialAsset Value; }` overrides a model material. |
-| `AnimationComponent` | `Animation` (`AssetId`), `Time`, `Speed`, `Loop`, `Playing`, `BoneOverrides` | Clip selection (invalid ID = model primary clip), playback state and runtime per-bone local overrides (ragdoll output). |
+| `AnimationComponent` | `Animation` (`AssetId`), `Time`, `Speed`, `Loop`, `Playing`, `BoneOverrides` | Clip selection (invalid ID = model primary clip), playback state and runtime per-bone local overrides (physics solver output). |
 | `ScriptComponent` | `Scripts` (`vector<AssetId>`), `Behaviors` (`vector<string>`) | Lua/node-graph script assets and named native C++ gameplay behaviors attached to the entity. |
-| `RigidBodyComponent` | `Motion`, `Mass`, `Friction`, `Restitution`, `GravityScale`, `Enabled`, `Ragdoll`, `Colliders`, `Constraints` | Jolt body settings, collider list and owned constraint list. |
+| `RigidBodyComponent` | `Motion`, `Mass`, `Friction`, `Restitution`, `GravityScale`, `Enabled`, `Solvers`, `Colliders`, `Constraints` | Jolt body settings, per-entity physics solvers, collider list and owned constraint list. |
 
 Physics-related nested types in `Components.h`:
 
 - `RigidBodyType { Static, Kinematic, Dynamic }`.
-- `ColliderData { Name, Target (Entity/Bone), SkeletonSlot, BoneIndex, Shape (Box/Sphere/Capsule), ShapeSize, Radius, Height, LocalPosition, LocalRotation, Enabled }`.
+- `PhysicsSolverType { Ragdoll }`; `PhysicsSolver { Name, Type, SkeletonSlot, RootBone, Depth, IncludeControlBones, Enabled, GravityScale, LinearDamping, AngularDamping }` selects a skeleton branch for physical animation. Bones outside every enabled solver remain kinematic.
+- `ColliderData { Name, Target (Entity/Bone), SkeletonSlot, BoneIndex, Shape (Box/Sphere/Capsule/ConvexHull), ShapeSize, Radius, Height, LocalPosition, LocalRotation, Enabled, HullPoints }`.
 - `ConstraintType { Fixed, Point, Hinge, Slider, SwingTwist }`.
-- `PhysicsBodyRef { EntityId Entity; int Collider; }` — `Collider == -1` is the entity compound body, `>= 0` is a bone collider index.
+- `PhysicsBodyKind { Entity, Bone }`; `PhysicsBodyRef { EntityId Entity; PhysicsBodyKind Kind; int SkeletonSlot; int BoneIndex; }` — entity endpoints target the entity compound body; bone endpoints target a skeleton joint directly, independent of colliders.
 - `PhysicsConstraint { Name, Type, BodyA, BodyB, LocalAnchorA, LocalAnchorB, Axis, LimitsMin, LimitsMax, ConeAngle, Friction, Priority, Enabled }`.
 
 See [PHYSICS.md](PHYSICS.md) for exact semantics and [SCRIPTING.md](../SCRIPTING.md) for script/behavior dispatch.
@@ -73,7 +74,7 @@ See [PHYSICS.md](PHYSICS.md) for exact semantics and [SCRIPTING.md](../SCRIPTING
 
 ### Scene Serialization Summary
 
-Header: `RuneScene 1`. Records: `entity`, `transform`, `camera`, `light`, `mesh`, `material`, `animation`, `script`, `behavior`, `rigidbody`, `collider`, `constraint`. Exact fields, optional material tails and examples are documented in [PROJECTS.md](../PROJECTS.md#scene-file-scenesscenerune-runscene-1).
+Header: `RuneScene 1`. Records: `entity`, `transform`, `camera`, `light`, `mesh`, `material`, `animation`, `script`, `behavior`, `rigidbody`, `solver`, `collider`, `constraint`. Exact fields, optional material tails and examples are documented in [PROJECTS.md](../PROJECTS.md#scene-file-scenesscenerune-runscene-1).
 
 Key behaviors:
 
@@ -90,7 +91,7 @@ Key behaviors:
 |-----------|---------------------|
 | Renderer | Walks registry for `MeshComponent`, `TransformComponent`, hierarchy, `AnimationComponent`, `LightComponent`, `CameraComponent`, `ScriptComponent`; builds draw lists, lights, shadow casters, skinning palettes and material overrides. |
 | Animation | Advances `AnimationComponent::Time`; samples `AnimationAsset` channels against `SkeletonAsset`; applies `BoneOverrides`. Models without an `AnimationComponent` are static. |
-| Physics | Reads `RigidBodyComponent`/`ColliderData`/`PhysicsConstraint` to build Jolt bodies/constraints; writes dynamic entity poses back to `TransformComponent` and ragdoll poses to `AnimationComponent::BoneOverrides`. |
+| Physics | Reads `RigidBodyComponent`/`PhysicsSolver`/`ColliderData`/`PhysicsConstraint` to build Jolt bodies/constraints; writes dynamic entity poses back to `TransformComponent` and dynamic solver-bone poses to `AnimationComponent::BoneOverrides`. |
 | Lua scripting | Reconciles `ScriptComponent::Scripts` each update, creates per-entity instances and exposes transform/name/time operations through `rune.*`. |
 | C++ gameplay | Reconciles `ScriptComponent::Behaviors` by name; exposes transform/name/time/log callbacks through `RuneGameplayHost`. |
 | Editor | Scene Graph displays hierarchy/bones/colliders/constraints/scripts; Inspector edits components; gizmo edits transforms; physics editor edits colliders/constraints; add/remove/reparent operations keep hierarchy and selection consistent. |

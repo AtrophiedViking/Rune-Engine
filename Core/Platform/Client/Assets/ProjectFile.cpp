@@ -1,10 +1,13 @@
 #include "ProjectFile.h"
 #include "../ECS/Components.h"
+#include "../Character/CharacterRuntime.h"
+#include "../Physics/PhysicsColliderUtils.h"
 #include "../Scripting/GameplayTemplate.h"
 #include "Platform/RunePlatform.h"
 #include "log/log.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -343,6 +346,311 @@ namespace Rune
 			}
 			return true;
 		}
+
+		bool RestoreSkeletonJointEdits(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			if (project.SkeletonJointEdits.empty())
+				return true;
+			for (const auto& [savedModelId, loadedModelId] : modelRemap)
+			{
+				const ModelAsset* model = assets.ModelTryGet(loadedModelId);
+				if (!model)
+					continue;
+				for (std::uint32_t skeletonIndex = 0; skeletonIndex < model->skeletonIds.size(); ++skeletonIndex)
+				{
+					std::vector<const ProjectSkeletonJointEditEntry*> edits;
+					for (const ProjectSkeletonJointEditEntry& entry : project.SkeletonJointEdits)
+					{
+						if (entry.Model == savedModelId && entry.SkeletonIndex == skeletonIndex)
+							edits.push_back(&entry);
+					}
+					if (edits.empty())
+						continue;
+					const AssetId skeletonId = model->skeletonIds[skeletonIndex];
+					const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+					if (!skeleton)
+					{
+						error = "Project '" + project.Name + "': skeleton #" +
+							std::to_string(skeletonIndex) + " is missing";
+						return false;
+					}
+					const int jointCount = static_cast<int>(skeleton->joints.size());
+					for (const ProjectSkeletonJointEditEntry* entry : edits)
+					{
+						if (entry->BoneIndex < 0 || entry->BoneIndex >= jointCount ||
+							skeleton->joints[static_cast<std::size_t>(entry->BoneIndex)].added)
+						{
+							error = "Project '" + project.Name + "': invalid skeleton joint edit for bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+						if (!entry->Name.empty() &&
+							!assets.SkeletonBoneRename(skeletonId, entry->BoneIndex, entry->Name))
+						{
+							error = "Project '" + project.Name + "': failed to restore bone name for bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+						if (!assets.SkeletonBoneControlSet(skeletonId, entry->BoneIndex, entry->Control))
+						{
+							error = "Project '" + project.Name + "': failed to restore bone control flag for bone " +
+								std::to_string(entry->BoneIndex);
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+
+		bool RestoreSkeletonControlBones(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			if (project.SkeletonControlBones.empty() && project.SkeletonAddedBones.empty())
+				return true;
+			struct CreatedJoint
+			{
+				std::int32_t BoneIndex = -1;
+				std::int32_t ParentIndex = -1;
+				std::string Name;
+				glm::mat4 LocalBind{ 1.0f };
+				bool Control = false;
+			};
+			for (const auto& [savedModelId, loadedModelId] : modelRemap)
+			{
+				const ModelAsset* model = assets.ModelTryGet(loadedModelId);
+				if (!model)
+					continue;
+				for (std::uint32_t skeletonIndex = 0; skeletonIndex < model->skeletonIds.size(); ++skeletonIndex)
+				{
+					std::vector<CreatedJoint> entries;
+					for (const ProjectSkeletonControlBoneEntry& entry : project.SkeletonControlBones)
+					{
+						if (entry.Model == savedModelId && entry.SkeletonIndex == skeletonIndex)
+							entries.push_back(CreatedJoint{ entry.BoneIndex, entry.ParentIndex, entry.Name, entry.LocalBind, true });
+					}
+					for (const ProjectSkeletonAddedBoneEntry& entry : project.SkeletonAddedBones)
+					{
+						if (entry.Model == savedModelId && entry.SkeletonIndex == skeletonIndex)
+							entries.push_back(CreatedJoint{ entry.BoneIndex, entry.ParentIndex, entry.Name, entry.LocalBind, false });
+					}
+					if (entries.empty())
+						continue;
+					std::sort(entries.begin(), entries.end(),
+						[](const CreatedJoint& a, const CreatedJoint& b) { return a.BoneIndex < b.BoneIndex; });
+					const AssetId skeletonId = model->skeletonIds[skeletonIndex];
+					const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+					if (!skeleton)
+					{
+						error = "Project '" + project.Name + "': skeleton #" +
+							std::to_string(skeletonIndex) + " is missing";
+						return false;
+					}
+					for (const CreatedJoint& entry : entries)
+					{
+						if (entry.BoneIndex != static_cast<std::int32_t>(skeleton->joints.size()))
+						{
+							error = "Project '" + project.Name + "': invalid created bone index " +
+								std::to_string(entry.BoneIndex);
+							return false;
+						}
+						const int added = entry.Control
+							? assets.SkeletonControlBoneAdd(skeletonId, entry.Name, -1, glm::mat4(1.0f))
+							: assets.SkeletonBoneAdd(skeletonId, entry.Name, -1, glm::mat4(1.0f));
+						if (added < 0)
+						{
+							error = "Project '" + project.Name + "': failed to restore created bone " +
+								std::to_string(entry.BoneIndex);
+							return false;
+						}
+					}
+					for (const CreatedJoint& entry : entries)
+					{
+						if (!assets.SkeletonBoneUpdate(skeletonId, entry.BoneIndex, entry.Name,
+							entry.ParentIndex, entry.LocalBind))
+						{
+							error = "Project '" + project.Name + "': failed to restore created bone hierarchy for " +
+								std::to_string(entry.BoneIndex);
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+
+		bool RestoreSkeletonIkSolvers(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			if (project.SkeletonIkSolvers.empty())
+				return true;
+			for (const auto& [savedModelId, loadedModelId] : modelRemap)
+			{
+				const ModelAsset* model = assets.ModelTryGet(loadedModelId);
+				if (!model)
+					continue;
+				for (std::uint32_t skeletonIndex = 0; skeletonIndex < model->skeletonIds.size(); ++skeletonIndex)
+				{
+					const AssetId skeletonId = model->skeletonIds[skeletonIndex];
+					for (const ProjectSkeletonIkSolverEntry& entry : project.SkeletonIkSolvers)
+					{
+						if (entry.Model != savedModelId || entry.SkeletonIndex != skeletonIndex)
+							continue;
+						SkeletonIkSolver solver;
+						solver.name = entry.Name;
+						solver.type = entry.Type;
+						solver.endBone = entry.EndBone;
+						solver.targetBone = entry.TargetBone;
+						solver.chainRootBone = entry.ChainRootBone;
+						solver.chainLength = entry.ChainLength;
+						solver.iterations = entry.Iterations;
+						solver.poleBone = entry.PoleBone;
+						solver.poleVector = entry.PoleVector;
+						solver.weight = entry.Weight;
+						solver.maxAngleDegrees = entry.MaxAngleDegrees;
+						solver.stretch = entry.Stretch;
+						solver.enabled = entry.Enabled;
+						solver.switchAction = entry.SwitchAction;
+						if (assets.SkeletonIkSolverAdd(skeletonId, solver) < 0)
+						{
+							error = "Project '" + project.Name + "': failed to restore IK solver '" + entry.Name + "'";
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+
+		bool RestoreSkeletonBinds(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			for (const ProjectSkeletonBindEntry& entry : project.SkeletonBinds)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				const AssetId skeletonId = model->skeletonIds[entry.SkeletonIndex];
+				if (!assets.SkeletonBoneBindSet(skeletonId, entry.BoneIndex, entry.LocalBind))
+				{
+					error = "Project '" + project.Name + "': failed to restore control bind transform for bone " +
+						std::to_string(entry.BoneIndex);
+					return false;
+				}
+			}
+			return true;
+		}
+
+		bool RestoreSkeletonRigData(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			for (const ProjectSkeletonRigConstraintEntry& entry : project.SkeletonRigConstraints)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				SkeletonRigConstraint constraint;
+				constraint.name = entry.Name;
+				constraint.type = entry.Type;
+				constraint.targetBone = entry.TargetBone;
+				constraint.sourceBone = entry.SourceBone;
+				constraint.copyPosition = entry.CopyPosition;
+				constraint.copyRotation = entry.CopyRotation;
+				constraint.copyScale = entry.CopyScale;
+				constraint.weight = entry.Weight;
+				constraint.offset = entry.Offset;
+				constraint.enabled = entry.Enabled;
+				if (assets.SkeletonRigConstraintAdd(model->skeletonIds[entry.SkeletonIndex], constraint) < 0)
+				{
+					error = "Project '" + project.Name + "': failed to restore rig constraint '" + entry.Name + "'";
+					return false;
+				}
+			}
+			for (const ProjectSkeletonSocketEntry& entry : project.SkeletonSockets)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				SkeletonSocket socket;
+				socket.name = entry.Name;
+				socket.boneIndex = entry.BoneIndex;
+				socket.localTransform = entry.LocalTransform;
+				if (assets.SkeletonSocketAdd(model->skeletonIds[entry.SkeletonIndex], socket) < 0)
+				{
+					error = "Project '" + project.Name + "': failed to restore socket '" + entry.Name + "'";
+					return false;
+				}
+			}
+			// Group control bindings by model/skeleton/bone.
+			for (const ProjectSkeletonBindingEntry& entry : project.SkeletonBindings)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				const AssetId skeletonId = model->skeletonIds[entry.SkeletonIndex];
+				const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+				if (!skeleton || entry.BoneIndex < 0 || entry.BoneIndex >= static_cast<int>(skeleton->joints.size()))
+					continue;
+				std::vector<SkeletonControlBinding> bindings =
+					skeleton->joints[static_cast<std::size_t>(entry.BoneIndex)].controlBindings;
+				SkeletonControlBinding binding;
+				binding.inputAction = entry.Action;
+				binding.channel = entry.Channel;
+				binding.scale = entry.Scale;
+				binding.enabled = entry.Enabled;
+				binding.target = entry.Target;
+				binding.targetName = entry.TargetName;
+				bindings.push_back(std::move(binding));
+				assets.SkeletonBoneControlBindingsSet(skeletonId, entry.BoneIndex, bindings);
+			}
+			return true;
+		}
+
+		bool RestoreSkeletonCharacterRig(AssetRegistry& assets, const ProjectFile& project,
+			const std::unordered_map<AssetId, AssetId>& modelRemap, std::string& error)
+		{
+			(void)error;
+			// Control shapes/colors and humanoid profiles are stored as whole
+			// skeleton snapshots so editor-created controls keep their styling.
+			for (const ProjectSkeletonControlStyleEntry& entry : project.SkeletonControlStyles)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				const AssetId skeletonId = model->skeletonIds[entry.SkeletonIndex];
+				const SkeletonAsset* source = assets.SkeletonTryGet(skeletonId);
+				if (!source || entry.BoneIndex < 0 || entry.BoneIndex >= static_cast<int>(source->joints.size()))
+					continue;
+				SkeletonAsset copy = *source;
+				SkeletonJoint& joint = copy.joints[static_cast<std::size_t>(entry.BoneIndex)];
+				joint.controlShape = entry.Shape;
+				joint.controlColor = entry.Color;
+				joint.controlSize = entry.Size;
+				assets.SkeletonSet(skeletonId, copy);
+			}
+			for (const ProjectSkeletonHumanoidEntry& entry : project.SkeletonHumanoids)
+			{
+				const AssetId loadedModelId = ModelLookupGet(modelRemap, entry.Model);
+				const ModelAsset* model = loadedModelId != INVALID_ASSET_ID ? assets.ModelTryGet(loadedModelId) : nullptr;
+				if (!model || entry.SkeletonIndex >= model->skeletonIds.size())
+					continue;
+				const AssetId skeletonId = model->skeletonIds[entry.SkeletonIndex];
+				const SkeletonAsset* source = assets.SkeletonTryGet(skeletonId);
+				if (!source)
+					continue;
+				SkeletonAsset copy = *source;
+				copy.humanoid = entry.Profile;
+				copy.humanoid.assigned = true;
+				assets.SkeletonSet(skeletonId, copy);
+			}
+			return true;
+		}
 	}
 
 	bool ProjectDirectoriesEnsure(const std::filesystem::path& projectDirectory, std::string& error)
@@ -631,10 +939,348 @@ namespace Rune
 				if (valid && entry.Model != INVALID_ASSET_ID && entry.BoneIndex >= 0)
 					project.SkeletonBones.push_back(entry);
 			}
+			else if (key == "skeletonjoint")
+			{
+				ProjectSkeletonJointEditEntry entry;
+				int control = entry.Control ? 1 : 0;
+				if (row >> entry.Model >> entry.SkeletonIndex >> entry.BoneIndex >>
+					control >> std::quoted(entry.Name))
+				{
+					entry.Control = control != 0;
+					if (entry.Model != INVALID_ASSET_ID && entry.BoneIndex >= 0)
+						project.SkeletonJointEdits.push_back(std::move(entry));
+				}
+			}
+			else if (key == "skeletoncontrol")
+			{
+				ProjectSkeletonControlBoneEntry entry;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex >>
+					entry.BoneIndex >> entry.ParentIndex >> std::quoted(entry.Name));
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.LocalBind[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID && entry.BoneIndex >= 0)
+					project.SkeletonControlBones.push_back(std::move(entry));
+			}
+			else if (key == "skeletonboneadd")
+			{
+				ProjectSkeletonAddedBoneEntry entry;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex >>
+					entry.BoneIndex >> entry.ParentIndex >> std::quoted(entry.Name));
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.LocalBind[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID && entry.BoneIndex >= 0)
+					project.SkeletonAddedBones.push_back(std::move(entry));
+			}
+			else if (key == "skeletonik")
+			{
+				ProjectSkeletonIkSolverEntry entry;
+				int enabled = entry.Enabled ? 1 : 0;
+				if (row >> entry.Model >> entry.SkeletonIndex >> entry.EndBone >> entry.TargetBone >>
+					entry.ChainLength >> entry.Iterations >> enabled >> std::quoted(entry.Name))
+				{
+					entry.Enabled = enabled != 0;
+					int type = static_cast<int>(entry.Type);
+					int stretch = entry.Stretch ? 1 : 0;
+					if (row >> type >> entry.ChainRootBone >> entry.PoleBone
+						>> entry.PoleVector.x >> entry.PoleVector.y >> entry.PoleVector.z
+						>> entry.Weight >> entry.MaxAngleDegrees >> stretch)
+					{
+						entry.Type = static_cast<SkeletonIkType>(glm::clamp(type, 0, 3));
+						entry.Stretch = stretch != 0;
+						std::string switchAction;
+						if (row >> std::quoted(switchAction))
+							entry.SwitchAction = switchAction;
+					}
+					if (entry.Model != INVALID_ASSET_ID)
+						project.SkeletonIkSolvers.push_back(std::move(entry));
+				}
+			}
+			else if (key == "skeletonbind")
+			{
+				ProjectSkeletonBindEntry entry;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex >> entry.BoneIndex);
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.LocalBind[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID)
+					project.SkeletonBinds.push_back(entry);
+			}
+			else if (key == "skeletonrigconstraint")
+			{
+				ProjectSkeletonRigConstraintEntry entry;
+				int type = 0;
+				int copyPosition = 1;
+				int copyRotation = 1;
+				int copyScale = 1;
+				int enabled = 1;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex >> std::quoted(entry.Name)
+					>> type >> entry.TargetBone >> entry.SourceBone >> copyPosition >> copyRotation >> copyScale
+					>> entry.Weight >> enabled);
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.Offset[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID)
+				{
+					entry.Type = static_cast<SkeletonRigConstraintType>(glm::clamp(type, 0, 2));
+					entry.CopyPosition = copyPosition != 0;
+					entry.CopyRotation = copyRotation != 0;
+					entry.CopyScale = copyScale != 0;
+					entry.Enabled = enabled != 0;
+					project.SkeletonRigConstraints.push_back(std::move(entry));
+				}
+			}
+			else if (key == "skeletonsocket")
+			{
+				ProjectSkeletonSocketEntry entry;
+				bool valid = static_cast<bool>(row >> entry.Model >> entry.SkeletonIndex
+					>> std::quoted(entry.Name) >> entry.BoneIndex);
+				for (int column = 0; column < 4 && valid; ++column)
+				{
+					for (int line = 0; line < 4; ++line)
+					{
+						if (!(row >> entry.LocalTransform[column][line]))
+						{
+							valid = false;
+							break;
+						}
+					}
+				}
+				if (valid && entry.Model != INVALID_ASSET_ID)
+					project.SkeletonSockets.push_back(std::move(entry));
+			}
+			else if (key == "skeletonbinding")
+			{
+				ProjectSkeletonBindingEntry entry;
+				int channel = 0;
+				int enabled = 1;
+				if (row >> entry.Model >> entry.SkeletonIndex >> entry.BoneIndex
+					>> std::quoted(entry.Action) >> channel >> entry.Scale >> enabled)
+				{
+					entry.Channel = static_cast<SkeletonControlChannel>(glm::clamp(channel, 0, 6));
+					entry.Enabled = enabled != 0;
+					int target = 0;
+					if (row >> target >> std::quoted(entry.TargetName))
+						entry.Target = static_cast<SkeletonControlBindingTarget>(glm::clamp(target, 0, 2));
+					if (entry.Model != INVALID_ASSET_ID)
+						project.SkeletonBindings.push_back(std::move(entry));
+				}
+			}
+			else if (key == "skeletonstyle")
+			{
+				ProjectSkeletonControlStyleEntry entry;
+				int shape = 0;
+				if (row >> entry.Model >> entry.SkeletonIndex >> entry.BoneIndex >> shape
+					>> entry.Color.x >> entry.Color.y >> entry.Color.z >> entry.Size)
+				{
+					entry.Shape = static_cast<SkeletonControlShape>(glm::clamp(shape, 0, 4));
+					project.SkeletonControlStyles.push_back(std::move(entry));
+				}
+			}
+			else if (key == "skeletonhumanoid")
+			{
+				ProjectSkeletonHumanoidEntry entry;
+				SkeletonHumanoidProfile& p = entry.Profile;
+				if (row >> entry.Model >> entry.SkeletonIndex
+					>> p.hips >> p.spine >> p.chest >> p.neck >> p.head
+					>> p.leftShoulder >> p.leftUpperArm >> p.leftLowerArm >> p.leftHand
+					>> p.rightShoulder >> p.rightUpperArm >> p.rightLowerArm >> p.rightHand
+					>> p.leftUpperLeg >> p.leftLowerLeg >> p.leftFoot
+					>> p.rightUpperLeg >> p.rightLowerLeg >> p.rightFoot)
+				{
+					p.assigned = true;
+					project.SkeletonHumanoids.push_back(entry);
+				}
+			}
+			else if (key == "retargetanim")
+			{
+				ProjectRetargetAnimationEntry entry;
+				std::size_t channelCount = 0;
+				if (row >> entry.Id >> entry.Model >> entry.SkeletonIndex
+					>> entry.Animation.duration >> std::quoted(entry.Animation.name) >> channelCount &&
+					entry.Id != INVALID_ASSET_ID && entry.Model != INVALID_ASSET_ID)
+				{
+					channelCount = (std::min)(channelCount, static_cast<std::size_t>(4096));
+					entry.Animation.channels.resize(channelCount);
+					entry.Animation.generated = true;
+					project.RetargetAnimations.push_back(std::move(entry));
+				}
+			}
+			else if (key == "retargetchannel")
+			{
+				AssetId id = INVALID_ASSET_ID;
+				std::size_t channelIndex = 0;
+				std::uint32_t nodeIndex = 0;
+				int path = 0;
+				int interpolation = 0;
+				std::size_t keyCount = 0;
+				if (row >> id >> channelIndex >> nodeIndex >> path >> interpolation >> keyCount)
+				{
+					for (ProjectRetargetAnimationEntry& entry : project.RetargetAnimations)
+					{
+						if (entry.Id != id || channelIndex >= entry.Animation.channels.size())
+							continue;
+						AnimationChannel& channel = entry.Animation.channels[channelIndex];
+						channel.nodeIndex = nodeIndex;
+						channel.path = static_cast<AnimationPath>(glm::clamp(path, 0, 2));
+						channel.interpolation = static_cast<AnimationInterpolation>(glm::clamp(interpolation, 0, 2));
+						channel.keyframes.resize((std::min)(keyCount, static_cast<std::size_t>(200000)));
+						break;
+					}
+				}
+			}
+			else if (key == "retargetkey")
+			{
+				AssetId id = INVALID_ASSET_ID;
+				std::size_t channelIndex = 0;
+				std::size_t keyIndex = 0;
+				float time = 0.0f;
+				glm::vec4 value(0.0f);
+				if (row >> id >> channelIndex >> keyIndex >> time
+					>> value.x >> value.y >> value.z >> value.w)
+				{
+					for (ProjectRetargetAnimationEntry& entry : project.RetargetAnimations)
+					{
+						if (entry.Id != id || channelIndex >= entry.Animation.channels.size())
+							continue;
+						AnimationChannel& channel = entry.Animation.channels[channelIndex];
+						if (keyIndex < channel.keyframes.size())
+						{
+							channel.keyframes[keyIndex].time = time;
+							channel.keyframes[keyIndex].value = value;
+						}
+						break;
+					}
+				}
+			}
+			else if (key == "inputcontext")
+			{
+				InputContext context;
+				int enabled = 1;
+				if (row >> std::quoted(context.Name) >> enabled)
+				{
+					context.Enabled = enabled != 0;
+					project.InputContexts.push_back(std::move(context));
+				}
+			}
+			else if (key == "inputaction")
+			{
+				InputAction action;
+				int type = 0;
+				if (row >> type >> std::quoted(action.Name))
+				{
+					action.Type = static_cast<InputActionType>(glm::clamp(type, 0, 3));
+					int enabled = 1;
+					int composite = 0;
+					int keys[4]{ 87, 83, 65, 68 };
+					std::string context;
+					if (row >> std::quoted(context) >> enabled >> action.DeadZone >> composite
+						>> keys[0] >> keys[1] >> keys[2] >> keys[3])
+					{
+						action.Context = context;
+						action.Enabled = enabled != 0;
+						action.DeadZone = glm::clamp(action.DeadZone, 0.0f, 0.95f);
+						action.Composite = static_cast<InputCompositeType>(glm::clamp(composite, 0, 1));
+						for (int i = 0; i < 4; ++i)
+							action.CompositeKeys[static_cast<std::size_t>(i)] = keys[i];
+						float responseExponent = 1.0f;
+						int behavior = 0;
+						float holdThreshold = 0.35f;
+						float repeatInterval = 0.12f;
+						std::string deviceProfile = "Default";
+						std::string chord;
+						if (row >> responseExponent >> behavior >> holdThreshold >> repeatInterval
+							>> std::quoted(deviceProfile) >> std::quoted(chord))
+						{
+							action.ResponseExponent = (std::max)(0.1f, responseExponent);
+							action.Behavior = static_cast<InputActionBehavior>(glm::clamp(behavior, 0, 3));
+							action.HoldThreshold = (std::max)(0.0f, holdThreshold);
+							action.RepeatInterval = (std::max)(0.01f, repeatInterval);
+							action.DeviceProfile = deviceProfile;
+							action.RequiredHeldAction = chord;
+						}
+					}
+					project.InputActions.push_back(std::move(action));
+				}
+			}
+			else if (key == "inputbinding")
+			{
+				std::string actionName;
+				InputBinding binding;
+				int type = 0;
+				int invert = 0;
+				if (row >> std::quoted(actionName) >> type >> binding.Code >> binding.Component
+					>> binding.Scale >> invert)
+				{
+					binding.Type = static_cast<InputSourceType>(glm::clamp(type, 0, 4));
+					binding.Invert = invert != 0;
+					int modifier = 0;
+					if (row >> modifier)
+						binding.Modifier = static_cast<InputModifier>(glm::clamp(modifier, 0, 3));
+					for (InputAction& action : project.InputActions)
+					{
+						if (action.Name == actionName)
+						{
+							action.Bindings.push_back(binding);
+							break;
+						}
+					}
+				}
+			}
 		}
 
 		if (project.Scene.empty())
 			project.Scene = ProjectDefaultScenePath;
+		// Older generated Move bindings stored GLFW's left-stick Y unchanged,
+		// which moved the character backwards. Migrate only that exact legacy
+		// default; custom scales/inversions are left untouched.
+		for (InputAction& action : project.InputActions)
+		{
+			if (action.Name != "Move")
+				continue;
+			for (InputBinding& binding : action.Bindings)
+			{
+				if (binding.Type == InputSourceType::GamepadAxis && binding.Code == 1 &&
+					binding.Component == 1 && binding.Modifier == InputModifier::None &&
+					!binding.Invert && std::abs(binding.Scale - 1.0f) < 0.0001f)
+				{
+					binding.Scale = -1.0f;
+				}
+			}
+		}
 		return true;
 	}
 
@@ -657,19 +1303,169 @@ namespace Rune
 			manifest << "animation " << entry.Id << ' ' << entry.Model << ' ' << entry.Index << '\n';
 		for (const ProjectOwnedAssetEntry& entry : project.ModelTextures)
 			manifest << "modeltexture " << entry.Id << ' ' << entry.Model << ' ' << entry.Index << '\n';
-		if (!project.SkeletonBones.empty())
+		if (!project.SkeletonBones.empty() || !project.SkeletonJointEdits.empty() ||
+			!project.SkeletonControlBones.empty() || !project.SkeletonAddedBones.empty() ||
+			!project.SkeletonIkSolvers.empty() || !project.SkeletonBinds.empty() ||
+			!project.SkeletonRigConstraints.empty() || !project.SkeletonSockets.empty() ||
+			!project.SkeletonBindings.empty())
 		{
 			manifest << std::setprecision(9);
-			for (const ProjectSkeletonBoneEntry& entry : project.SkeletonBones)
+		}
+		for (const ProjectSkeletonBoneEntry& entry : project.SkeletonBones)
+		{
+			manifest << "skeletonbone " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << entry.ParentIndex;
+			for (int column = 0; column < 4; ++column)
 			{
-				manifest << "skeletonbone " << entry.Model << ' ' << entry.SkeletonIndex << ' '
-					<< entry.BoneIndex << ' ' << entry.ParentIndex;
-				for (int column = 0; column < 4; ++column)
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.LocalOffset[column][line];
+			}
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonJointEditEntry& entry : project.SkeletonJointEdits)
+		{
+			manifest << "skeletonjoint " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << (entry.Control ? 1 : 0) << ' '
+				<< std::quoted(entry.Name) << '\n';
+		}
+		for (const ProjectSkeletonControlBoneEntry& entry : project.SkeletonControlBones)
+		{
+			manifest << "skeletoncontrol " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << entry.ParentIndex << ' ' << std::quoted(entry.Name);
+			for (int column = 0; column < 4; ++column)
+			{
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.LocalBind[column][line];
+			}
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonAddedBoneEntry& entry : project.SkeletonAddedBones)
+		{
+			manifest << "skeletonboneadd " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << entry.ParentIndex << ' ' << std::quoted(entry.Name);
+			for (int column = 0; column < 4; ++column)
+			{
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.LocalBind[column][line];
+			}
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonIkSolverEntry& entry : project.SkeletonIkSolvers)
+		{
+			manifest << "skeletonik " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.EndBone << ' ' << entry.TargetBone << ' ' << entry.ChainLength << ' '
+				<< entry.Iterations << ' ' << (entry.Enabled ? 1 : 0) << ' ' << std::quoted(entry.Name) << ' '
+				<< static_cast<int>(entry.Type) << ' ' << entry.ChainRootBone << ' ' << entry.PoleBone << ' '
+				<< entry.PoleVector.x << ' ' << entry.PoleVector.y << ' ' << entry.PoleVector.z << ' '
+					<< entry.Weight << ' ' << entry.MaxAngleDegrees << ' ' << (entry.Stretch ? 1 : 0) << ' '
+					<< std::quoted(entry.SwitchAction) << '\n';
+		}
+		for (const ProjectSkeletonBindEntry& entry : project.SkeletonBinds)
+		{
+			manifest << "skeletonbind " << entry.Model << ' ' << entry.SkeletonIndex << ' ' << entry.BoneIndex;
+			for (int column = 0; column < 4; ++column)
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.LocalBind[column][line];
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonRigConstraintEntry& entry : project.SkeletonRigConstraints)
+		{
+			manifest << "skeletonrigconstraint " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< std::quoted(entry.Name) << ' ' << static_cast<int>(entry.Type) << ' '
+				<< entry.TargetBone << ' ' << entry.SourceBone << ' '
+				<< (entry.CopyPosition ? 1 : 0) << ' ' << (entry.CopyRotation ? 1 : 0) << ' '
+				<< (entry.CopyScale ? 1 : 0) << ' ' << entry.Weight << ' ' << (entry.Enabled ? 1 : 0);
+			for (int column = 0; column < 4; ++column)
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.Offset[column][line];
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonSocketEntry& entry : project.SkeletonSockets)
+		{
+			manifest << "skeletonsocket " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< std::quoted(entry.Name) << ' ' << entry.BoneIndex;
+			for (int column = 0; column < 4; ++column)
+				for (int line = 0; line < 4; ++line)
+					manifest << ' ' << entry.LocalTransform[column][line];
+			manifest << '\n';
+		}
+		for (const ProjectSkeletonBindingEntry& entry : project.SkeletonBindings)
+		{
+			manifest << "skeletonbinding " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << std::quoted(entry.Action) << ' '
+				<< static_cast<int>(entry.Channel) << ' ' << entry.Scale << ' '
+				<< (entry.Enabled ? 1 : 0) << ' '
+				<< static_cast<int>(entry.Target) << ' ' << std::quoted(entry.TargetName) << '\n';
+		}
+		for (const ProjectSkeletonControlStyleEntry& entry : project.SkeletonControlStyles)
+		{
+			manifest << "skeletonstyle " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< entry.BoneIndex << ' ' << static_cast<int>(entry.Shape) << ' '
+				<< entry.Color.x << ' ' << entry.Color.y << ' ' << entry.Color.z << ' '
+				<< entry.Size << '\n';
+		}
+		for (const ProjectSkeletonHumanoidEntry& entry : project.SkeletonHumanoids)
+		{
+			const SkeletonHumanoidProfile& p = entry.Profile;
+			manifest << "skeletonhumanoid " << entry.Model << ' ' << entry.SkeletonIndex << ' '
+				<< p.hips << ' ' << p.spine << ' ' << p.chest << ' ' << p.neck << ' ' << p.head << ' '
+				<< p.leftShoulder << ' ' << p.leftUpperArm << ' ' << p.leftLowerArm << ' ' << p.leftHand << ' '
+				<< p.rightShoulder << ' ' << p.rightUpperArm << ' ' << p.rightLowerArm << ' ' << p.rightHand << ' '
+				<< p.leftUpperLeg << ' ' << p.leftLowerLeg << ' ' << p.leftFoot << ' '
+				<< p.rightUpperLeg << ' ' << p.rightLowerLeg << ' ' << p.rightFoot << '\n';
+		}
+		if (!project.RetargetAnimations.empty())
+		{
+			manifest << std::setprecision(9);
+			for (const ProjectRetargetAnimationEntry& entry : project.RetargetAnimations)
+			{
+				const AnimationAsset& animation = entry.Animation;
+				manifest << "retargetanim " << entry.Id << ' ' << entry.Model << ' ' << entry.SkeletonIndex
+					<< ' ' << animation.duration << ' ' << std::quoted(animation.name) << ' '
+					<< animation.channels.size() << '\n';
+				for (std::size_t channelIndex = 0; channelIndex < animation.channels.size(); ++channelIndex)
 				{
-					for (int line = 0; line < 4; ++line)
-						manifest << ' ' << entry.LocalOffset[column][line];
+					const AnimationChannel& channel = animation.channels[channelIndex];
+					manifest << "retargetchannel " << entry.Id << ' ' << channelIndex << ' '
+						<< channel.nodeIndex << ' ' << static_cast<int>(channel.path) << ' '
+						<< static_cast<int>(channel.interpolation) << ' '
+						<< channel.keyframes.size() << '\n';
+					for (const AnimationKeyframe& key : channel.keyframes)
+					{
+						manifest << "retargetkey " << entry.Id << ' ' << channelIndex << ' '
+							<< key.time << ' ' << key.value.x << ' ' << key.value.y << ' '
+							<< key.value.z << ' ' << key.value.w << '\n';
+					}
 				}
-				manifest << '\n';
+			}
+		}
+		for (const InputContext& context : project.InputContexts)
+		{
+			manifest << "inputcontext " << std::quoted(context.Name) << ' '
+				<< (context.Enabled ? 1 : 0) << '\n';
+		}
+		for (const InputAction& action : project.InputActions)
+		{
+			manifest << "inputaction " << static_cast<int>(action.Type) << ' '
+				<< std::quoted(action.Name) << ' '
+				<< std::quoted(action.Context) << ' ' << (action.Enabled ? 1 : 0) << ' '
+				<< action.DeadZone << ' ' << static_cast<int>(action.Composite) << ' '
+				<< action.CompositeKeys[0] << ' ' << action.CompositeKeys[1] << ' '
+				<< action.CompositeKeys[2] << ' ' << action.CompositeKeys[3] << ' '
+				<< action.ResponseExponent << ' ' << static_cast<int>(action.Behavior) << ' '
+				<< action.HoldThreshold << ' ' << action.RepeatInterval << ' '
+				<< std::quoted(action.DeviceProfile) << ' '
+				<< std::quoted(action.RequiredHeldAction) << '\n';
+		}
+		for (const InputAction& action : project.InputActions)
+		{
+			for (const InputBinding& binding : action.Bindings)
+			{
+				manifest << "inputbinding " << std::quoted(action.Name) << ' '
+					<< static_cast<int>(binding.Type) << ' ' << binding.Code << ' '
+					<< binding.Component << ' ' << binding.Scale << ' '
+					<< (binding.Invert ? 1 : 0) << ' '
+					<< static_cast<int>(binding.Modifier) << '\n';
 			}
 		}
 		return WriteTextFile(projectDirectory / ProjectFileName, manifest.str(), error);
@@ -767,12 +1563,33 @@ namespace Rune
 					}
 				}
 			}
-			if (const auto* animation = registry.TryGet<AnimationComponent>(entity);
-				animation && animation->Animation != INVALID_ASSET_ID)
+			if (const auto* animation = registry.TryGet<AnimationComponent>(entity))
 			{
-				const AssetId owner = findOwnedModel(&ModelAsset::animationIds, animation->Animation);
-				if (owner != INVALID_ASSET_ID)
-					referencedModels.insert(owner);
+				std::vector<AssetId> referencedClips;
+				if (animation->Animation != INVALID_ASSET_ID)
+					referencedClips.push_back(animation->Animation);
+				for (const AnimationState& state : animation->States)
+				{
+					if (state.Clip != INVALID_ASSET_ID)
+						referencedClips.push_back(state.Clip);
+					if (state.SecondClip != INVALID_ASSET_ID)
+						referencedClips.push_back(state.SecondClip);
+					if (state.ThirdClip != INVALID_ASSET_ID)
+						referencedClips.push_back(state.ThirdClip);
+					if (state.FourthClip != INVALID_ASSET_ID)
+						referencedClips.push_back(state.FourthClip);
+				}
+				for (const AnimationLayer& layer : animation->Layers)
+				{
+					if (layer.Clip != INVALID_ASSET_ID)
+						referencedClips.push_back(layer.Clip);
+				}
+				for (const AssetId clipId : referencedClips)
+				{
+					const AssetId owner = findOwnedModel(&ModelAsset::animationIds, clipId);
+					if (owner != INVALID_ASSET_ID)
+						referencedModels.insert(owner);
+				}
 			}
 		});
 
@@ -805,21 +1622,164 @@ namespace Rune
 					for (std::size_t boneIndex = 0; boneIndex < skeleton->joints.size(); ++boneIndex)
 					{
 						const SkeletonJoint& joint = skeleton->joints[boneIndex];
-						if (!joint.reparented)
+						if (joint.added)
+						{
+							if (joint.control)
+							{
+								ProjectSkeletonControlBoneEntry entry;
+								entry.Model = id;
+								entry.SkeletonIndex = skeletonIndex;
+								entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+								entry.ParentIndex = joint.parent;
+								entry.Name = joint.name;
+								entry.LocalBind = joint.localOffset * joint.localBind;
+								manifest.SkeletonControlBones.push_back(std::move(entry));
+							}
+							else
+							{
+								ProjectSkeletonAddedBoneEntry entry;
+								entry.Model = id;
+								entry.SkeletonIndex = skeletonIndex;
+								entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+								entry.ParentIndex = joint.parent;
+								entry.Name = joint.name;
+								entry.LocalBind = joint.localOffset * joint.localBind;
+								manifest.SkeletonAddedBones.push_back(std::move(entry));
+							}
 							continue;
-						ProjectSkeletonBoneEntry entry;
+						}
+						if (joint.reparented)
+						{
+							ProjectSkeletonBoneEntry entry;
+							entry.Model = id;
+							entry.SkeletonIndex = skeletonIndex;
+							entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+							entry.ParentIndex = joint.parent;
+							entry.LocalOffset = joint.localOffset;
+							manifest.SkeletonBones.push_back(entry);
+						}
+						if (joint.renamed || joint.control)
+						{
+							ProjectSkeletonJointEditEntry entry;
+							entry.Model = id;
+							entry.SkeletonIndex = skeletonIndex;
+							entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+							entry.Control = joint.control;
+							entry.Name = joint.name;
+							manifest.SkeletonJointEdits.push_back(std::move(entry));
+						}
+						if (joint.bindEdited && !joint.added)
+						{
+							ProjectSkeletonBindEntry bind;
+							bind.Model = id;
+							bind.SkeletonIndex = skeletonIndex;
+							bind.BoneIndex = static_cast<std::int32_t>(boneIndex);
+							bind.LocalBind = joint.localBind;
+							manifest.SkeletonBinds.push_back(bind);
+						}
+						for (const SkeletonControlBinding& binding : joint.controlBindings)
+						{
+							ProjectSkeletonBindingEntry entry;
+							entry.Model = id;
+							entry.SkeletonIndex = skeletonIndex;
+							entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
+							entry.Action = binding.inputAction;
+							entry.Channel = binding.channel;
+							entry.Scale = binding.scale;
+							entry.Enabled = binding.enabled;
+							entry.Target = binding.target;
+							entry.TargetName = binding.targetName;
+							manifest.SkeletonBindings.push_back(std::move(entry));
+						}
+						if (joint.control &&
+							(joint.controlShape != SkeletonControlShape::Circle ||
+								joint.controlColor != glm::vec3(0.2f, 0.9f, 1.0f) ||
+								joint.controlSize != 0.08f))
+						{
+							ProjectSkeletonControlStyleEntry style;
+							style.Model = id;
+							style.SkeletonIndex = skeletonIndex;
+							style.BoneIndex = static_cast<std::int32_t>(boneIndex);
+							style.Shape = joint.controlShape;
+							style.Color = joint.controlColor;
+							style.Size = joint.controlSize;
+							manifest.SkeletonControlStyles.push_back(std::move(style));
+						}
+					}
+					if (skeleton->humanoid.assigned)
+					{
+						ProjectSkeletonHumanoidEntry humanoid;
+						humanoid.Model = id;
+						humanoid.SkeletonIndex = skeletonIndex;
+						humanoid.Profile = skeleton->humanoid;
+						manifest.SkeletonHumanoids.push_back(std::move(humanoid));
+					}
+					for (const SkeletonIkSolver& solver : skeleton->ikSolvers)
+					{
+						ProjectSkeletonIkSolverEntry entry;
 						entry.Model = id;
 						entry.SkeletonIndex = skeletonIndex;
-						entry.BoneIndex = static_cast<std::int32_t>(boneIndex);
-						entry.ParentIndex = joint.parent;
-						entry.LocalOffset = joint.localOffset;
-						manifest.SkeletonBones.push_back(entry);
+						entry.Name = solver.name;
+						entry.Type = solver.type;
+						entry.EndBone = solver.endBone;
+						entry.TargetBone = solver.targetBone;
+						entry.ChainRootBone = solver.chainRootBone;
+						entry.ChainLength = solver.chainLength;
+						entry.Iterations = solver.iterations;
+						entry.PoleBone = solver.poleBone;
+						entry.PoleVector = solver.poleVector;
+						entry.Weight = solver.weight;
+						entry.MaxAngleDegrees = solver.maxAngleDegrees;
+						entry.Stretch = solver.stretch;
+						entry.Enabled = solver.enabled;
+						entry.SwitchAction = solver.switchAction;
+						manifest.SkeletonIkSolvers.push_back(std::move(entry));
+					}
+					for (const SkeletonRigConstraint& constraint : skeleton->rigConstraints)
+					{
+						ProjectSkeletonRigConstraintEntry entry;
+						entry.Model = id;
+						entry.SkeletonIndex = skeletonIndex;
+						entry.Name = constraint.name;
+						entry.Type = constraint.type;
+						entry.TargetBone = constraint.targetBone;
+						entry.SourceBone = constraint.sourceBone;
+						entry.CopyPosition = constraint.copyPosition;
+						entry.CopyRotation = constraint.copyRotation;
+						entry.CopyScale = constraint.copyScale;
+						entry.Weight = constraint.weight;
+						entry.Enabled = constraint.enabled;
+						entry.Offset = constraint.offset;
+						manifest.SkeletonRigConstraints.push_back(std::move(entry));
+					}
+					for (const SkeletonSocket& socket : skeleton->sockets)
+					{
+						ProjectSkeletonSocketEntry entry;
+						entry.Model = id;
+						entry.SkeletonIndex = skeletonIndex;
+						entry.Name = socket.name;
+						entry.BoneIndex = socket.boneIndex;
+						entry.LocalTransform = socket.localTransform;
+						manifest.SkeletonSockets.push_back(std::move(entry));
 					}
 				}
 				for (std::uint32_t i = 0; i < model->materialIds.size(); ++i)
 					manifest.Materials.push_back(ProjectOwnedAssetEntry{ model->materialIds[i], id, i });
 				for (std::uint32_t i = 0; i < model->animationIds.size(); ++i)
-					manifest.Animations.push_back(ProjectOwnedAssetEntry{ model->animationIds[i], id, i });
+				{
+					const AssetId animationId = model->animationIds[i];
+					manifest.Animations.push_back(ProjectOwnedAssetEntry{ animationId, id, i });
+					const AnimationAsset* animation = assets.AnimationTryGet(animationId);
+					if (animation && animation->generated)
+					{
+						ProjectRetargetAnimationEntry entry;
+						entry.Id = animationId;
+						entry.Model = id;
+						entry.SkeletonIndex = 0;
+						entry.Animation = *animation;
+						manifest.RetargetAnimations.push_back(std::move(entry));
+					}
+				}
 			}
 			const std::vector<AssetId> textureIds = assets.ModelTextureIdsGet(id);
 			for (std::uint32_t i = 0; i < textureIds.size(); ++i)
@@ -858,6 +1818,8 @@ namespace Rune
 			manifest.Scripts.push_back(ProjectScriptEntry{ script.Id, relative.generic_string() });
 		}
 
+		manifest.InputActions = InputSystemGet().ActionsGet();
+		manifest.InputContexts = InputSystemGet().ContextsGet();
 		if (!WriteTextFile(projectDirectory / ProjectDefaultScenePath, scene.SaveToString(), error))
 			return false;
 		if (!ProjectFileWrite(projectDirectory, manifest, error))
@@ -875,6 +1837,9 @@ namespace Rune
 		if (!ProjectFileRead(projectDirectory, project, error))
 			return false;
 
+		InputSystemGet().ActionsSet(project.InputActions);
+		if (!project.InputContexts.empty())
+			InputSystemGet().ContextsSet(project.InputContexts);
 		const std::filesystem::path assetsFolder = projectDirectory / "Assets";
 		if (!std::filesystem::is_directory(assetsFolder) || !assets.SourceFolderSet(assetsFolder))
 		{
@@ -901,7 +1866,19 @@ namespace Rune
 			}
 			modelRemap[entry.Id] = loaded;
 		}
+		if (!RestoreSkeletonControlBones(assets, project, modelRemap, error))
+			return false;
+		if (!RestoreSkeletonJointEdits(assets, project, modelRemap, error))
+			return false;
+		if (!RestoreSkeletonBinds(assets, project, modelRemap, error))
+			return false;
 		if (!RestoreSkeletonBoneEdits(assets, project, modelRemap, error))
+			return false;
+		if (!RestoreSkeletonIkSolvers(assets, project, modelRemap, error))
+			return false;
+		if (!RestoreSkeletonRigData(assets, project, modelRemap, error))
+			return false;
+		if (!RestoreSkeletonCharacterRig(assets, project, modelRemap, error))
 			return false;
 		for (const ProjectTextureEntry& entry : project.Textures)
 		{
@@ -928,6 +1905,17 @@ namespace Rune
 			const ModelAsset* model = newModel != INVALID_ASSET_ID ? assets.ModelTryGet(newModel) : nullptr;
 			if (model && entry.Index < model->materialIds.size())
 				materialRemap[entry.Id] = model->materialIds[entry.Index];
+		}
+		// Generated animations (humanoid retarget results) are appended to the
+		// target model before the owned-animation id table is remapped.
+		for (const ProjectRetargetAnimationEntry& entry : project.RetargetAnimations)
+		{
+			const AssetId newModel = ModelLookupGet(modelRemap, entry.Model);
+			if (newModel == INVALID_ASSET_ID)
+				continue;
+			const AssetId added = assets.AnimationAdd(newModel, entry.Animation);
+			if (added != INVALID_ASSET_ID)
+				animationRemap[entry.Id] = added;
 		}
 		for (const ProjectOwnedAssetEntry& entry : project.Animations)
 		{
@@ -995,13 +1983,25 @@ namespace Rune
 			}
 			if (auto* animation = registry.TryGet<AnimationComponent>(entity))
 			{
-				if (animation->Animation != INVALID_ASSET_ID)
+				const auto remapClip = [&](AssetId& clip) {
+					if (clip == INVALID_ASSET_ID)
+						return;
+					const AssetId old = clip;
+					clip = ModelLookupGet(animationRemap, old);
+					if (clip == INVALID_ASSET_ID)
+						RUNE_WARN("Project '{}': animation #{} not found, using the mesh's primary clip", project.Name, old);
+				};
+				remapClip(animation->Animation);
+				for (AnimationState& state : animation->States)
 				{
-					const AssetId oldAnimation = animation->Animation;
-					animation->Animation = ModelLookupGet(animationRemap, oldAnimation);
-					if (animation->Animation == INVALID_ASSET_ID)
-						RUNE_WARN("Project '{}': animation #{} not found, using the mesh's primary clip", project.Name, oldAnimation);
+					remapClip(state.Clip);
+					const bool hasSecond = state.SecondClip != INVALID_ASSET_ID;
+					remapClip(state.SecondClip);
+					if (hasSecond && state.SecondClip == INVALID_ASSET_ID)
+						state.SecondClip = INVALID_ASSET_ID;
 				}
+				for (AnimationLayer& layer : animation->Layers)
+					remapClip(layer.Clip);
 			}
 			if (auto* scripts = registry.TryGet<ScriptComponent>(entity))
 			{
@@ -1026,6 +2026,25 @@ namespace Rune
 				}
 			}
 		});
+
+		// Convex hull geometry is derived from skinned mesh vertices. Refresh it
+		// after remapping so imported inverse-bind changes and older saved hulls
+		// stay aligned with the skeleton in animation.
+		registry.EachEntity([&](EntityId entity) {
+			auto* body = registry.TryGet<RigidBodyComponent>(entity);
+			if (!body)
+				return;
+			const auto* mesh = registry.TryGet<MeshComponent>(entity);
+			if (!mesh || mesh->Model == INVALID_ASSET_ID)
+				return;
+			for (ColliderData& collider : body->Colliders)
+			{
+				if (collider.Enabled && collider.Shape == ColliderType::ConvexHull)
+					PhysicsColliderHullFit(scene, assets, entity, collider);
+			}
+		});
+
+		CharacterControllersNormalize(scene, assets);
 
 		RUNE_INFO("Project '{}' loaded: {} model(s), {} texture(s), {} script(s), scene '{}'",
 			project.Name, project.Models.size(), project.Textures.size(), project.Scripts.size(), project.Scene);

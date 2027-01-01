@@ -8,7 +8,7 @@ Rune Engine supports three authoring surfaces on entities:
 | Node graph | Compiled to Lua, then run by `LuaScriptRuntime` | `.lua` file: JSON comment header + generated Lua | Node Editor auto-saves while editing; Lua runtime reloads the generated script |
 | C++ gameplay module | `GameplayModule` loading `Gameplay.dll` / `libGameplay.so` through a pure C ABI | `<project>/Source/**.cpp` → `<project>/Build/` | Binary change detected and swapped without restarting |
 
-All three can coexist on the same entities. They share the ECS scene and can read/write `TransformComponent` values. **During Play, update order is: Lua/graph scripts → native gameplay module → physics step.** See [the relationship section](#runtime-relationship-and-limits) for what is and is not bridged.
+All three can coexist on the same entities. They share the ECS scene and can read/write `TransformComponent` values. **During Play, update order is: input poll → animation advance/root motion → character controllers → Lua/graph scripts → native gameplay module → physics step.** See [the relationship section](#runtime-relationship-and-limits) for what is and is not bridged.
 
 ---
 
@@ -74,8 +74,40 @@ return Script
 | `rune.findEntity(name)` | string | numeric EntityId | First live entity whose `NameComponent` matches; returns `0` (`InvalidEntityId`) if not found. Linear scan. |
 | `rune.getTime()` | — | number | Seconds since Play began (advanced by frame `dt`). |
 | `rune.getDeltaTime()` | — | number | `dt` from the most recent update. |
+| `rune.getAction(name[, component])` | string, optional number | number | Aggregated input action value. For Axis2D, `component` 0/1 selects X/Y; Bool/Trigger return 0 or 1. Missing actions return 0. |
+| `rune.getAxis2D(name)` | string | `{x, y}` | Two-axis action value clamped to unit length. |
+| `rune.actionPressed(name)` | string | boolean | Rising edge for Bool/Trigger actions; active state for Axis actions. |
+| `rune.consumeTrigger(name)` | string | boolean | One-shot edge/active check per frame: true on the first call while active, false on later calls in the same frame. |
+| `rune.setAnimParameter(entity, name, value)` | EntityId, string, number | boolean | Sets a Bool/Float parameter (Trigger coerces to active when non-zero). |
+| `rune.setAnimTrigger(entity, name)` | EntityId, string | boolean | Sets a Trigger parameter active for state-machine transition checks. |
+| `rune.setAnimState(entity, state[, duration])` | EntityId, string, optional number | boolean | Requests a state and crossfades from the current state; `duration` defaults to 0.25 s. |
+| `rune.consumeAnimEvent(entity)` | EntityId | string or nil | Pops the oldest animation state event queued during the last update. |
+| `rune.setControlTransform(entity, slot, bone[, px, py, pz, rx, ry, rz])` | EntityId, slot, string, optional numbers | boolean | Sets local position and/or Euler rotation (degrees) on a control bone; omitted fields keep their current values. |
+| `rune.resetControl(entity, slot, bone)` | EntityId, slot, string | boolean | Clears authored overrides and restores the control bone's animated/bind local transform. |
+| `rune.getBonePosition(entity, slot, bone)` | EntityId, slot, string | `{x, y, z}` | World-space bone pivot after animation, constraints, IK, and physics write-back; zeros if unresolved. |
+| `rune.getBoneRotation(entity, slot, bone)` | EntityId, slot, string | `{x, y, z}` | World-space bone rotation in Euler degrees. |
+| `rune.getSocketPosition(entity, slot, socket)` | EntityId, slot, string | `{x, y, z}` | World-space socket position. |
+| `rune.getSocketTransform(entity, slot, socket)` | EntityId, slot, string | `{position, rotation, scale, valid}` | World-space socket transform; rotation in Euler degrees. |
+| `rune.attachToSocket(entity, rigEntity, slot, socket[, ox, oy, oz, rx, ry, rz])` | EntityId, EntityId, slot, string, optional numbers | boolean | Adds/replaces a socket attachment so `entity` follows `socket` on `rigEntity` with local offset position and Euler rotation. |
+| `rune.setSolver(entity, name[, enabled[, strength]])` | EntityId, string, optional int/number | boolean | Updates a physics solver's enabled state and/or drive strength (negative values leave a field unchanged) and rebuilds physics. |
+| `rune.applyImpulse(entity, slot[, bone], x, y, z)` | EntityId, slot, optional string, 3 numbers | boolean | Applies a world-space impulse to the entity compound body or a named bone body. |
+| `rune.getContactCount()` | — | number | Number of contact events from the most recent physics step. |
+| `rune.getContact(index)` | number | table or nil | Contact fields: `entityA`, `entityB`, `slotA`, `slotB`, `boneA`, `boneB`, `point`, `normal`, `impulse`, `sensor`. |
+| `rune.moveCharacter(entity, x, y, z, dt)` | EntityId, 3 numbers, number | boolean | Moves the entity with a Jolt `CharacterVirtual` capsule (radius 0.35, height 1.8) and writes the resolved world transform back. |
+| `rune.raycast(ox, oy, oz, dx, dy, dz, maxDistance[, ignoreEntity])` | 7 numbers, optional EntityId | table or nil | World raycast skipping `ignoreEntity`; returns `{hit, entity, slot, bone, point, normal, distance}` or `nil`. |
+| `rune.placeFootIK(entity, slot, footBone, controlBone[, maxDistance, groundOffset])` | EntityId, slot, 2 strings, optional numbers | boolean | Raycasts down from `footBone` (default 2 m), then positions `controlBone` at the ground hit plus `groundOffset` for a Two Bone/CCD IK solver targeting that control. |
+| `rune.setCharacterInput(entity, moveX, moveY[, jump])` | EntityId, 2 numbers, optional bool | boolean | Supplies external movement input to a `CharacterControllerComponent` (works alongside or instead of input actions). |
+| `rune.jumpCharacter(entity)` | EntityId | boolean | Requests a jump (subject to jump count/coyote/buffer rules). |
+| `rune.teleportCharacter(entity, x, y, z)` | EntityId, 3 numbers | boolean | Teleports the controller to a world position and resets its persistent physics state. |
+| `rune.getCharacterState(entity)` | EntityId | table or nil | `{grounded, steep, wall, crouching, jumping, jumpCount, velocity, groundNormal}`. |
+| `rune.consumeCharacterEvent(entity)` | EntityId | string or nil | Pops the oldest controller event (`Jump`, `Landed`, `WallHit`). |
+| `rune.setCharacterUseInput(entity, enabled)` | EntityId, bool | boolean | Toggles automatic input-action polling for the controller. |
+| `rune.setInputContext(name, enabled)` | string, bool | boolean | Enables/disables a named input context at runtime. |
+| `rune.isInputContextEnabled(name)` | string | boolean | Returns whether a context is enabled (missing contexts default to enabled). |
+| `rune.setActionEnabled(name, enabled)` | string, bool | boolean | Enables/disables one input action. |
+| `rune.rebindAction(action, bindingIndex, sourceType, code[, component])` | string, int, int, int, optional int | boolean | Rebinds an action binding at runtime. `sourceType`: 0 Key, 1 MouseButton, 2 GamepadButton, 3 GamepadAxis, 4 MouseAxis. |
 
-Transform setters modify the entity's **local** `TransformComponent`. World transforms are computed from the hierarchy by renderer/physics helpers; scripting does not expose world-space transform get/set, parenting, component mutation beyond transforms, entity creation/destruction, asset queries or physics calls.
+Transform setters modify the entity's **local** `TransformComponent`. World transforms are computed from the hierarchy by renderer/physics helpers. Scripting also exposes rig/input/animation/physics runtime calls above, but still does not create/destroy entities, mutate arbitrary ECS components, or query assets directly.
 
 ### Runtime Semantics and Hot Reload
 
@@ -96,10 +128,19 @@ Hot reload details:
 - Runtime errors in a lifecycle callback are caught by `sol::protected_function`, logged as `Lua script '<name>': <callback>: <error>`, and stored in `LastErrorGet()`. The error does not crash the runtime; that script's later callbacks continue unless subsequent state is invalid.
 - Scripts added/removed from `ScriptComponent::Scripts` during Play are reconciled on the next update without restarting Play.
 
+### Character, Camera, Input and Query Helpers
+
+- Character control: `setCharacterInput`, `jumpCharacter`, `teleportCharacter`, `setCharacterUseInput`, `setCharacterMovementMode(entity, mode 0..4)`, `dropThroughCharacter`, `addCharacterVelocity`, `hitReactionCharacter(entity, x, y, z [, solver])`, `getUpCharacter(entity [, solver])`, `shakeCharacterCamera(entity, amplitude, duration)`, `setupCharacter`, `saveCharacterPreset(entity, path)`, `loadCharacterPreset(entity, path)`.
+- `getCharacterState(entity)` returns grounded/steep/wall/crouching/jumping, velocity, ground normal/velocity/angular velocity, ground friction, surface name, ground entity, last interact entity, movement mode, sliding, crouch-blocked and drop-through timer. `consumeCharacterEvent(entity)` returns queued events such as `Jump`, `Landed`, `WallHit`, `SlideStart`, `SlideEnd`, `Interact`, `Interact:<name>`, `CrouchBlocked`, `Surface:<name>`, `DropThrough`, `HitReaction`, and `GetUp`.
+- Multi-foot IK: `getFootIkCount(entity)`, `getFootIk(entity, index)` (`{name, enabled, footBone, controlBone, chainRootBone, raycastDistance, groundOffset, weight, alignToGround}`), `setFootIk(entity, index, table)` (index == count appends; returns stored index), `removeFootIk(entity, index)`, and `getFootIkState(entity, index)` (`{grounded, applied, weight, groundPoint, groundNormal}`). `getCharacterState(entity)` includes `footIkCount`. Legacy `placeFootIK` remains available for one-off manual placement.
+- Animation event graph: `emitAnimEvent(entity, name[, payload])` emits a graph-level/manual event, `consumeAnimEventRecord(entity)` returns `{event, payload, payloadType, priority, source, sourceLabel}` with priority-ordered consumption, `getAnimEventTrace(entity[, limit])` returns recent dispatch records (`consumed` marks whether each was consumed), and `getAnimEventIssues(entity)` returns validation issue strings. Existing `consumeAnimEventData(entity)` returns `{ event, payload }` and consumes the same priority-sorted queue. Payload types are 0 String, 1 Float, 2 Int, 3 Bool, 4 Vector2, 5 Vector3. Layers support per-bone painted masks and states support arbitrary 2D blend nodes.
+- Physics queries: `raycast`, `sphereCast`, `capsuleCast`, `overlapSphere` (optional ignored entity); queries honor collision layers/masks.
+- Input: `setInputDeviceProfile(profile)`, `getBindingConflict(action, bindingIndex)`, plus existing context/rebind helpers. Actions support Hold/Tap/Repeat behavior, response curves, required-held-action chords and device profiles.
+
 ### Current Lua Limitations
 
 - No supported API to call another script, asset, graph or native behavior by name.
-- No component API other than transforms, entity name lookup and time/logging.
+- No general component API (transforms, input, animation/rig, socket and physics helpers are exposed individually); no entity creation/destruction.
 - No `io`/`package`/`debug` standard libraries; scripts cannot load files or modules themselves.
 - `findEntity` returns the first matching name and cannot distinguish duplicates.
 - Scripts run on the main thread; blocking or expensive Lua code stalls the frame.
@@ -257,6 +298,45 @@ typedef struct RuneGameplayHost {
                          const float InRotationDegrees[3], const float InScale[3]);
     int  (*EntityFind)(const char* Name, uint64_t* OutEntity);
     double (*TimeGet)(void);
+    // Input actions
+    float (*InputActionGet)(const char* Name, int Component);
+    int   (*InputActionPressed)(const char* Name);
+    int   (*InputConsumeTrigger)(const char* Name);
+    // Animation state machine / rig / sockets
+    int (*AnimationParameterSet)(uint64_t Entity, const char* Name, float Value);
+    int (*AnimationStateSet)(uint64_t Entity, const char* State, float Duration);
+    int (*AnimationTriggerFire)(uint64_t Entity, const char* Name);
+    int (*AnimationEventConsume)(uint64_t Entity, char* OutEvent, int OutSize);
+    int (*ControlBoneSetLocal)(uint64_t Entity, int SkeletonSlot, const char* Bone,
+        const float Position[3], const float RotationDegrees[3]);
+    int (*BoneWorldGet)(uint64_t Entity, int SkeletonSlot, const char* Bone,
+        float OutPosition[3], float OutRotationDegrees[3]);
+    int (*SocketGet)(uint64_t Entity, int SkeletonSlot, const char* Socket,
+        float OutPosition[3], float OutRotationDegrees[3], float OutScale[3]);
+    int (*SocketAttach)(uint64_t Entity, uint64_t RigEntity, int SkeletonSlot, const char* Socket,
+        const float OffsetPosition[3], const float OffsetRotationDegrees[3]);
+    // Physics
+    int (*PhysicsSolverSet)(uint64_t Entity, const char* SolverName, int Enabled, float Strength);
+    int (*PhysicsImpulseApply)(uint64_t Entity, int SkeletonSlot, const char* BoneOrNull,
+        const float Impulse[3]);
+    int (*PhysicsContactCountGet)(void);
+    int (*PhysicsContactGet)(int Index, uint64_t* OutEntityA, int* OutSkeletonSlotA, int* OutBoneA,
+        uint64_t* OutEntityB, int* OutSkeletonSlotB, int* OutBoneB,
+        float OutPoint[3], float OutNormal[3], float* OutImpulse, int* OutSensor);
+    int (*CharacterMove)(uint64_t Entity, const float Displacement[3], float DeltaTime);
+    int (*CharacterInputSet)(uint64_t Entity, float MoveX, float MoveY, int Jump);
+    int (*CharacterJump)(uint64_t Entity);
+    int (*CharacterTeleport)(uint64_t Entity, float X, float Y, float Z);
+    int (*CharacterEventConsume)(uint64_t Entity, char* OutEvent, int OutSize);
+    int (*InputContextSet)(const char* Name, int Enabled);
+    int (*InputContextGet)(const char* Name);
+    int (*InputActionEnabledSet)(const char* Name, int Enabled);
+    int (*InputActionRebind)(const char* Name, int BindingIndex, int SourceType, int Code, int Component);
+    int (*PhysicsRaycast)(const float Origin[3], const float Direction[3], float MaxDistance,
+        uint64_t IgnoreEntity, float OutPoint[3], float OutNormal[3], float* OutDistance,
+        uint64_t* OutEntity, int* OutSkeletonSlot, int* OutBone);
+    int (*FootPlacementSolve)(uint64_t Entity, int SkeletonSlot, const char* FootBone,
+        const char* ControlBone, float MaxDistance, float GroundOffset);
     void* UserData; // host-owned; do not dereference in a module
 } RuneGameplayHost;
 
@@ -300,6 +380,26 @@ All callbacks run on the main thread during the editor/player update.
 | `TransformSet(entity, pos, rotDeg, scale)` | Writes local transform components; null input pointers leave that field unchanged. Returns `1` if written, `0` otherwise. |
 | `EntityFind(name, outEntity)` | Finds the first entity with that name; returns `1` and writes `*outEntity` on success, `0` otherwise. |
 | `TimeGet()` | Seconds elapsed in the current Play session for the module (`GameplayModule::BeginPlay` resets it to 0; `Update` adds `dt`). |
+| `InputActionGet(name, component)` | Aggregated action value; `component` 0/1 selects Axis2D X/Y. Missing actions return 0. |
+| `InputActionPressed(name)` | Returns `1` on a Bool/Trigger rising edge or while an Axis action is active. |
+| `InputConsumeTrigger(name)` | One-shot per frame: returns `1` on the first active call, then `0` for the rest of that frame. |
+| `AnimationParameterSet` / `AnimationTriggerFire` | Set a state-machine Bool/Float/Trigger parameter; returns `1` if the named parameter exists. |
+| `AnimationStateSet(entity, state, duration)` | Requests a state and crossfades over `duration` seconds (negative uses 0.25 s). |
+| `AnimationEventConsume(entity, out, size)` | Copies the oldest queued state event (NUL-terminated, truncated to `size`) into `out`; returns `1` if one was available. |
+| `ControlBoneSetLocal` | Sets a control bone's local override position and/or Euler rotation; null components keep the current values. |
+| `BoneWorldGet` / `SocketGet` | Return world-space bone/socket position and Euler rotation (SocketGet also scale). Outputs may be null individually. |
+| `SocketAttach` | Adds/replaces a socket attachment on `entity` following a socket on `rigEntity` with local offset position/rotation. |
+| `PhysicsSolverSet` | Updates a solver's enabled state and/or drive strength (negative leaves unchanged) and rebuilds physics. |
+| `PhysicsImpulseApply` | Applies a world impulse to an entity body or named bone body (`null`/empty = entity compound body). |
+| `PhysicsContactCountGet` / `PhysicsContactGet` | Reads contact events from the most recent physics step (sensor flag included); outputs may be null individually. |
+| `CharacterMove` | Moves the entity with a Jolt `CharacterVirtual` capsule and writes the resolved world transform; returns `1` if moved. |
+| `CharacterInputSet` / `CharacterJump` | Provide external movement input or request a jump for a `CharacterControllerComponent`; returns `1` if the component exists. |
+| `CharacterTeleport` | Teleports the controller to a world position and resets its persistent physics state; returns `1` if moved. |
+| `CharacterEventConsume` | Copies the oldest controller event into `OutEvent` (NUL-terminated) and returns `1` if one was queued. |
+| `InputContextSet` / `InputContextGet` / `InputActionEnabledSet` | Enable/query input contexts and action enabled flags. |
+| `InputActionRebind` | Rebinds an action binding at runtime; `SourceType` matches `InputSourceType`. |
+| `PhysicsRaycast` | Raycasts the world skipping `IgnoreEntity`; writes hit point/normal/distance and hit entity/slot/bone; returns `1` on hit. |
+| `FootPlacementSolve` | Raycasts down from `FootBone` and positions `ControlBone` at the hit (+ground offset); returns `1` on success. |
 | `UserData` | Host internal pointer. Do not inspect or retain. |
 
 The behavior template contains two working examples: `Spin` (rotates Y at 120°/s) and `Bob` (vertical sine offset around starting height, phase derived from entity ID). Both log lifecycle events.
@@ -332,10 +432,12 @@ The behavior template contains two working examples: `Spin` (rotates Y at 120°/
 
 ```text
 Play frame (ClientLayer / GameLayer):
-  1. advance skeletal animation time
-  2. LuaScriptRuntime.Update(scene, dt)     // hand-written Lua + generated node graphs
-  3. GameplayModule.Update(dt)              // module Update(), then per-entity C++ behaviors
-  4. PhysicsWorld.Step(scene, dt)           // physics reads/writes transforms
+  1. poll InputSystem
+  2. advance skeletal animation time; root motion and pending state transitions
+  3. CharacterControllersUpdate(scene, dt)  // movement, foot IK, animation parameters, cameras
+  4. LuaScriptRuntime.Update(scene, dt)     // hand-written Lua + generated node graphs
+  5. GameplayModule.Update(dt)              // module Update(), then per-entity C++ behaviors
+  6. PhysicsWorld.Step(scene, dt)           // physics reads/writes transforms
 ```
 
 - **Shared state:** Lua scripts, node graphs and C++ behaviors all operate on the same ECS scene during a Play session. They see each other's transform mutations in subsequent steps of the order above and can share entities via `NameComponent`.

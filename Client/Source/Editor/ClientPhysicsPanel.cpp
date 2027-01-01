@@ -87,11 +87,17 @@ void ClientLayer::RenderPhysicsPanel()
 			++bodyCount;
 			const auto* name = registry.TryGet<Rune::NameComponent>(entity);
 			const char* motionNames[] = { "Static", "Kinematic", "Dynamic" };
+			int enabledSolvers = 0;
+			for (const Rune::PhysicsSolver& solver : body->Solvers)
+				enabledSolvers += solver.Enabled ? 1 : 0;
+			const std::string solverText = body->Solvers.empty()
+				? std::string()
+				: " · " + std::to_string(enabledSolvers) + "/" + std::to_string(body->Solvers.size()) + " solvers";
 			char label[400];
 			std::snprintf(label, sizeof(label), "%s  [%s%s · %zu colliders · %zu constraints]%s##physBody%llu",
 				name ? name->Name.c_str() : "Entity",
 				motionNames[static_cast<int>(body->Motion)],
-				body->Ragdoll ? " · ragdoll" : "",
+				solverText.c_str(),
 				body->Colliders.size(),
 				body->Constraints.size(),
 				body->Enabled ? "" : " (disabled)",

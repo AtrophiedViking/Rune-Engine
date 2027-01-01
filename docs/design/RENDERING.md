@@ -122,7 +122,8 @@ Additional descriptor sets:
      - Blue — kinematic
      - Orange — dynamic
      - Purple — bone colliders
-   - Settings (`PhysicsDebugSettings`): `Enabled`, `Colliders`, `BoneColliders`, `Constraints`, `ConstraintAxes`; all default on and are toggled from **Renderer > Physics Debug**.
+   - Settings (`PhysicsDebugSettings`): `Enabled`, `Bones`, `Colliders`, `BoneColliders`, `Constraints`, `ConstraintAxes`; toggled from **Renderer > Physics Debug**. Convex hull colliders draw their hull face edges (falling back to an AABB wireframe when degenerate).
+   - Asset Editor viewports force `SelectionOnly` so only the selected bone's bone marker, colliders and referencing constraints draw; solver-driven entities suppress their entity compound collider overlay unless a constraint references the entity.
 
 Finally, the ImGui layer displays the viewport color image (or full-window player view). The swapchain and ImGui backend render UI over it.
 
@@ -130,7 +131,7 @@ Finally, the ImGui layer displays the viewport color image (or full-window playe
 
 - `ModelAsset` owns `ModelMesh` instances with local transforms and optional skeleton assignment. An entity's `MeshComponent::Model` instances that model.
 - Skinning uses `SkeletonAsset` (joint hierarchy, inverse bind matrices, precomputed parent-before-child evaluation order) and `AnimationAsset` clips (translation/rotation/scale channels with step, linear and cubic-spline interpolation).
-- `EvaluateSkeletonJointWorldMatrices` and `EvaluateSkeletonSkinMatrices` in `Animation/AnimationSampler.*` evaluate poses; per-entity `AnimationComponent::BoneOverrides` apply runtime local joint overrides after sampling (used by ragdolls) without mutating shared skeleton assets.
+- `EvaluateSkeletonJointWorldMatrices` and `EvaluateSkeletonSkinMatrices` in `Animation/AnimationSampler.*` evaluate poses; per-entity `AnimationComponent::BoneOverrides` apply runtime local joint overrides after sampling (used by physics solvers) without mutating shared skeleton assets.
 - Editor-saved bone reparent edits are stored as `SkeletonJoint::localOffset` applied after sampling before bone overrides, preserving the edited bone's world transform.
 - Animation time advancement is done by the editor/player layer before scripts and physics (see [ARCHITECTURE.md](ARCHITECTURE.md)); playback continues in edit mode while `AnimationComponent::Playing` is true.
 

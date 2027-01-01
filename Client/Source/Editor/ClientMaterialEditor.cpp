@@ -1,4 +1,5 @@
 #include "ClientLayer.h"
+#include "MaterialWidgets.h"
 #include "Application-Client.h"
 #include "ECS/Components.h"
 #include "imgui.h"
@@ -87,6 +88,39 @@ void ClientLayer::RenderSelectedMaterialEditor()
 		ImGui::SetTooltip("This entity overrides the shared material asset");
 
 	bool changed = false;
+	EditorUi::MaterialEditorFields(working, assets, changed);
+
+	if (changed)
+	{
+		if (hasOverride)
+		{
+			overrideIt->Value = working;
+		}
+		else
+		{
+			meshComponent->MaterialOverrides.push_back(Rune::MaterialOverride{ materialId, working });
+			hasOverride = true;
+		}
+	}
+
+	if (hasOverride)
+	{
+		ImGui::Separator();
+		if (ImGui::Button("Reset to Asset Default"))
+		{
+			meshComponent->MaterialOverrides.erase(
+				std::remove_if(meshComponent->MaterialOverrides.begin(), meshComponent->MaterialOverrides.end(),
+					[materialId](const Rune::MaterialOverride& item) { return item.Material == materialId; }),
+				meshComponent->MaterialOverrides.end());
+			hasOverride = false;
+		}
+	}
+}
+
+namespace EditorUi
+{
+	void MaterialEditorFields(Rune::MaterialAsset& working, const Rune::AssetRegistry& assets, bool& changed)
+	{
 	ImGui::PushItemWidth(100.0f);
 
 	ImGui::SeparatorText("Surface");
@@ -280,30 +314,5 @@ void ClientLayer::RenderSelectedMaterialEditor()
 	}
 
 	ImGui::PopItemWidth();
-
-	if (changed)
-	{
-		if (hasOverride)
-		{
-			overrideIt->Value = working;
-		}
-		else
-		{
-			meshComponent->MaterialOverrides.push_back(Rune::MaterialOverride{ materialId, working });
-			hasOverride = true;
-		}
-	}
-
-	if (hasOverride)
-	{
-		ImGui::Separator();
-		if (ImGui::Button("Reset to Asset Default"))
-		{
-			meshComponent->MaterialOverrides.erase(
-				std::remove_if(meshComponent->MaterialOverrides.begin(), meshComponent->MaterialOverrides.end(),
-					[materialId](const Rune::MaterialOverride& item) { return item.Material == materialId; }),
-				meshComponent->MaterialOverrides.end());
-			hasOverride = false;
-		}
 	}
 }

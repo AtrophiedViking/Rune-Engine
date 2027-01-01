@@ -2,8 +2,8 @@
 #include "Application-Client.h"
 #include "Physics/PhysicsWorld.h"
 #include "Physics/PhysicsColliderUtils.h"
-#include "Physics/RagdollBuilder.h"
-#include "Animation/AnimationSampler.h"
+#include "Physics/PhysicsSolverBuilder.h"
+#include "Physics/PhysicsSolverUtils.h"
 #include "ECS/Components.h"
 #include "ECS/TransformUtils.h"
 #include "log/log.h"
@@ -52,21 +52,36 @@ namespace
 			const auto* name = registry.TryGet<Rune::NameComponent>(entity);
 			const std::string entityName = name ? name->Name : "Entity";
 
-			// Non-ragdoll entities always have an entity body (EmptyShape when
-			// colliderless), so constraints can reference them directly.
-			if (!body->Ragdoll)
-				choices.push_back({ Rune::PhysicsBodyRef{ entity, -1 }, entityName + " (Entity)" });
+			// Every entity exposes its compound body (EmptyShape when colliderless).
+			// When a solver is active the body is suppressed only if no constraint
+			// references it, so choosing it here keeps it alive and constrainable.
+			choices.push_back({ Rune::PhysicsBodyRef::EntityTarget(entity), entityName + " (Entity)" });
 
-			for (std::size_t index = 0; index < body->Colliders.size(); ++index)
+			// Bone endpoints reference skeleton joints directly, independent of
+			// collider setup. This includes editor-created control bones.
+			const auto* meshComponent = registry.TryGet<Rune::MeshComponent>(entity);
+			const Rune::ModelAsset* model = meshComponent ? assets.ModelTryGet(meshComponent->Model) : nullptr;
+			if (!model)
+				return;
+			for (int slot = 0; slot < static_cast<int>(model->skeletonIds.size()); ++slot)
 			{
-				const Rune::ColliderData& collider = body->Colliders[index];
-				if (!collider.Enabled || collider.Target != Rune::ColliderTarget::Bone)
+				const Rune::SkeletonAsset* skeleton = assets.SkeletonTryGet(
+					model->skeletonIds[static_cast<std::size_t>(slot)]);
+				if (!skeleton)
 					continue;
-				const Rune::SkeletonAsset* skeleton = EntitySkeletonGet(registry, assets, entity, collider.SkeletonSlot);
-				choices.push_back({
-					Rune::PhysicsBodyRef{ entity, static_cast<int>(index) },
-					entityName + " / " + BoneNameGet(skeleton, collider.BoneIndex) + " (Bone Collider)"
-				});
+				for (int boneIndex = 0; boneIndex < static_cast<int>(skeleton->joints.size()); ++boneIndex)
+				{
+					const Rune::SkeletonJoint& joint = skeleton->joints[static_cast<std::size_t>(boneIndex)];
+					std::string label = entityName + " / " + skeleton->name;
+					if (model->skeletonIds.size() > 1)
+						label += " #" + std::to_string(slot);
+					label += " / " + (joint.name.empty() ? "Bone " + std::to_string(boneIndex) : joint.name);
+					label += joint.control ? " (Control Bone)" : " (Bone)";
+					choices.push_back({
+						Rune::PhysicsBodyRef::BoneTarget(entity, slot, boneIndex),
+						std::move(label)
+					});
+				}
 			}
 		});
 		return choices;
@@ -76,26 +91,10 @@ namespace
 	{
 		for (int index = 0; index < static_cast<int>(choices.size()); ++index)
 		{
-			if (choices[static_cast<std::size_t>(index)].Ref.Entity == ref.Entity &&
-				choices[static_cast<std::size_t>(index)].Ref.Collider == ref.Collider)
+			if (choices[static_cast<std::size_t>(index)].Ref == ref)
 				return index;
 		}
 		return -1;
-	}
-
-	bool PhysicsBodyRefUsableGet(const Rune::Registry& registry, const Rune::PhysicsBodyRef& ref)
-	{
-		if (ref.Entity == Rune::InvalidEntityId || !registry.Alive(ref.Entity))
-			return false;
-		const auto* body = registry.TryGet<Rune::RigidBodyComponent>(ref.Entity);
-		if (ref.Collider < 0)
-			return !body || (body->Enabled && !body->Ragdoll); // Missing body is created for entity endpoints.
-		if (!body || !body->Enabled)
-			return false;
-		if (ref.Collider >= static_cast<int>(body->Colliders.size()))
-			return false;
-		const Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(ref.Collider)];
-		return collider.Enabled && collider.Target == Rune::ColliderTarget::Bone;
 	}
 
 	struct PhysicsFieldEditResult
@@ -109,7 +108,7 @@ namespace
 	{
 		PhysicsFieldEditResult result;
 		auto& registry = scene.RegistryGet();
-		const char* colliderTypes[] = { "Box", "Sphere", "Capsule" };
+		const char* colliderTypes[] = { "Box", "Sphere", "Capsule", "Convex Hull" };
 		const char* targetTypes[] = { "Entity", "Bone" };
 
 		char nameBuffer[128]{};
@@ -177,10 +176,25 @@ namespace
 		int shape = static_cast<int>(collider.Shape);
 		if (ImGui::Combo("Shape", &shape, colliderTypes, IM_ARRAYSIZE(colliderTypes)))
 		{
+			const Rune::ColliderType previousShape = collider.Shape;
 			collider.Shape = static_cast<Rune::ColliderType>(shape);
+			if (collider.Shape != Rune::ColliderType::ConvexHull && collider.Shape != Rune::ColliderType::Capsule)
+				collider.HullPoints.clear();
+			if (collider.Shape == Rune::ColliderType::ConvexHull && previousShape != Rune::ColliderType::ConvexHull)
+			{
+				collider.HullPoints.clear();
+				collider.LocalPosition = glm::vec3(0.0f);
+				collider.LocalRotation = glm::vec3(0.0f);
+			}
 			result.Changed = true;
 		}
-		if (collider.Shape == Rune::ColliderType::Box)
+		if (collider.Shape == Rune::ColliderType::ConvexHull)
+		{
+			ImGui::Text("Hull Points: %zu", collider.HullPoints.size());
+			ImGui::DragFloat3("Shape Size", &collider.ShapeSize.x, 0.05f, 0.01f, 1000.0f);
+			ImGui::TextDisabled("Use Fit to generate hull points from mesh vertices.");
+		}
+		else if (collider.Shape == Rune::ColliderType::Box)
 		{
 			if (ImGui::DragFloat3("Shape Size", &collider.ShapeSize.x, 0.05f, 0.01f, 1000.0f))
 				result.Changed = true;
@@ -194,19 +208,48 @@ namespace
 				result.Changed = true;
 		}
 
-		if (ImGui::DragFloat3("Local Position", &collider.LocalPosition.x, 0.05f))
-			result.Changed = true;
-		if (ImGui::DragFloat3("Local Rotation", &collider.LocalRotation.x, 0.5f))
-			result.Changed = true;
+		if (collider.Shape != Rune::ColliderType::ConvexHull)
+		{
+			if (ImGui::DragFloat3("Local Position", &collider.LocalPosition.x, 0.05f))
+				result.Changed = true;
+			if (ImGui::DragFloat3("Local Rotation", &collider.LocalRotation.x, 0.5f))
+				result.Changed = true;
+		}
+		else
+		{
+			ImGui::TextDisabled("Hull points are stored in collider-local space.");
+		}
 		if (ImGui::Checkbox("Shape Enabled", &collider.Enabled))
 			result.Changed = true;
+		ImGui::SameLine();
+		if (ImGui::Checkbox("Sensor / Trigger", &collider.IsSensor))
+			result.Changed = true;
+		int colliderLayer = static_cast<int>(collider.CollisionLayer);
+		if (ImGui::DragInt("Collision Layer", &colliderLayer, 1, 0, 31))
+		{
+			collider.CollisionLayer = static_cast<std::uint32_t>(glm::clamp(colliderLayer, 0, 31));
+			result.Changed = true;
+		}
+		int colliderMask = static_cast<int>(collider.CollisionMask);
+		if (ImGui::DragInt("Collision Mask", &colliderMask, 1, -2147483647, 2147483647))
+		{
+			collider.CollisionMask = static_cast<std::uint32_t>(colliderMask);
+			result.Changed = true;
+		}
 
-		const char* fitLabel = collider.Target == Rune::ColliderTarget::Bone ? "Fit to Bone" : "Fit to Model Bounds";
+		const char* fitLabel = collider.Target == Rune::ColliderTarget::Bone ? "Fit to Bone" : "Fit to Model";
+		if (collider.Shape == Rune::ColliderType::ConvexHull)
+			fitLabel = collider.Target == Rune::ColliderTarget::Bone ? "Fit Hull to Bone" : "Fit Hull to Model";
 		if (ImGui::Button(fitLabel))
 		{
 			if (collider.Target == Rune::ColliderTarget::Bone)
 			{
-				if (Rune::RagdollFitColliderToBone(scene, assets, entity, collider))
+				if (Rune::PhysicsFitColliderToBone(scene, assets, entity, collider))
+					result.Changed = true;
+			}
+			else if (collider.Shape == Rune::ColliderType::ConvexHull)
+			{
+				if (Rune::PhysicsColliderHullFit(scene, assets, entity, collider))
 					result.Changed = true;
 			}
 			else if (modelAsset && modelAsset->hasBounds)
@@ -230,6 +273,7 @@ namespace
 			collider.Height = 1.0f;
 			collider.LocalPosition = { 0.0f, 0.0f, 0.0f };
 			collider.LocalRotation = { 0.0f, 0.0f, 0.0f };
+			collider.HullPoints.clear();
 			result.Changed = true;
 		}
 		ImGui::SameLine();
@@ -301,8 +345,8 @@ namespace
 			result.Changed = true;
 		}
 
-		endpointCombo("Body A", constraint.BodyA);
-		endpointCombo("Body B", constraint.BodyB);
+		endpointCombo("Endpoint A", constraint.BodyA);
+		endpointCombo("Endpoint B", constraint.BodyB);
 		if (ImGui::DragFloat3("Anchor A", &constraint.LocalAnchorA.x, 0.05f))
 			result.Changed = true;
 		if (ImGui::DragFloat3("Anchor B", &constraint.LocalAnchorB.x, 0.05f))
@@ -333,7 +377,34 @@ namespace
 			}
 			if (ImGui::DragFloat("Joint Friction", &constraint.Friction, 0.01f, 0.0f, 1000.0f))
 				result.Changed = true;
+			if (constraint.Type == Rune::ConstraintType::Hinge ||
+				constraint.Type == Rune::ConstraintType::Slider ||
+				constraint.Type == Rune::ConstraintType::SwingTwist)
+			{
+				if (ImGui::Checkbox("Motor Enabled", &constraint.MotorEnabled))
+					result.Changed = true;
+				if (ImGui::DragFloat("Motor Frequency", &constraint.MotorFrequency, 0.05f, 0.0f, 100.0f))
+					result.Changed = true;
+				if (ImGui::DragFloat("Motor Damping", &constraint.MotorDamping, 0.05f, 0.0f, 20.0f))
+					result.Changed = true;
+				if (constraint.Type == Rune::ConstraintType::SwingTwist)
+				{
+					if (ImGui::DragFloat("Motor Target (deg)", &constraint.MotorTarget, 0.5f, -180.0f, 180.0f))
+						result.Changed = true;
+				}
+				else if (constraint.Type == Rune::ConstraintType::Slider)
+				{
+					if (ImGui::DragFloat("Motor Target (m)", &constraint.MotorTarget, 0.01f, -100.0f, 100.0f))
+						result.Changed = true;
+				}
+				else if (ImGui::DragFloat("Motor Target (deg)", &constraint.MotorTarget, 0.5f, -180.0f, 180.0f))
+					result.Changed = true;
+				if (ImGui::DragFloat("Motor Max Force", &constraint.MotorMaxForce, 1.0f, 0.0f, 100000.0f))
+					result.Changed = true;
+			}
 		}
+		if (ImGui::Checkbox("Collide Connected", &constraint.CollideConnected))
+			result.Changed = true;
 
 		if (ImGui::Button("Align Anchor B to A"))
 		{
@@ -352,72 +423,6 @@ namespace
 			result.RemoveRequested = true;
 		return result;
 	}
-}
-
-bool ClientLayer::ResolveBoneBodyRef(const BoneDragInfo& bone, Rune::PhysicsBodyRef& resolved,
-	bool& needsCollider) const
-{
-	resolved = {};
-	needsCollider = false;
-	const auto& registry = m_Scene.RegistryGet();
-	if (!registry.Alive(bone.Entity) || bone.SkeletonSlot < 0 || bone.BoneIndex < 0)
-		return false;
-	const auto& assets = Rune::Application::Get().AssetRegistryGet();
-	const auto* mesh = registry.TryGet<Rune::MeshComponent>(bone.Entity);
-	const Rune::ModelAsset* model = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
-	if (!model || bone.SkeletonSlot >= static_cast<int>(model->skeletonIds.size()))
-		return false;
-	const Rune::SkeletonAsset* skeleton = assets.SkeletonTryGet(
-		model->skeletonIds[static_cast<std::size_t>(bone.SkeletonSlot)]);
-	if (!skeleton || bone.BoneIndex >= static_cast<int>(skeleton->joints.size()))
-		return false;
-
-	const auto* body = registry.TryGet<Rune::RigidBodyComponent>(bone.Entity);
-	if (body && !body->Enabled)
-		return false;
-	if (body)
-	{
-		for (int index = 0; index < static_cast<int>(body->Colliders.size()); ++index)
-		{
-			const Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(index)];
-			if (collider.Enabled && collider.Target == Rune::ColliderTarget::Bone &&
-				collider.SkeletonSlot == bone.SkeletonSlot && collider.BoneIndex == bone.BoneIndex)
-			{
-				resolved = { bone.Entity, index };
-				return true;
-			}
-		}
-	}
-
-	needsCollider = true;
-	resolved = { bone.Entity, -1 };
-	return true;
-}
-
-Rune::PhysicsBodyRef ClientLayer::EnsureBoneCollider(const BoneDragInfo& bone)
-{
-	auto& registry = m_Scene.RegistryGet();
-	auto& assets = Rune::Application::Get().AssetRegistryGet();
-	if (!registry.Alive(bone.Entity))
-		return {};
-
-	Rune::RigidBodyComponent* body = registry.TryGet<Rune::RigidBodyComponent>(bone.Entity);
-	if (!body)
-		body = &registry.Emplace<Rune::RigidBodyComponent>(bone.Entity);
-
-	Rune::ColliderData collider;
-	collider.Name = "Bone Collider";
-	collider.Target = Rune::ColliderTarget::Bone;
-	collider.Shape = Rune::ColliderType::Capsule;
-	collider.SkeletonSlot = bone.SkeletonSlot;
-	collider.BoneIndex = bone.BoneIndex;
-	const Rune::SkeletonAsset* skeleton = EntitySkeletonGet(registry, assets, bone.Entity, bone.SkeletonSlot);
-	const std::string boneName = BoneNameGet(skeleton, bone.BoneIndex);
-	if (!boneName.empty())
-		collider.Name += " (" + boneName + ")";
-	Rune::RagdollFitColliderToBone(m_Scene, assets, bone.Entity, collider);
-	body->Colliders.push_back(std::move(collider));
-	return { bone.Entity, static_cast<int>(body->Colliders.size()) - 1 };
 }
 
 void ClientLayer::RenderPhysicsControls()
@@ -459,72 +464,57 @@ void ClientLayer::RenderPhysicsControls()
 		changed = true;
 	if (ImGui::Checkbox("Enabled", &body->Enabled))
 		changed = true;
-	if (ImGui::Checkbox("Ragdoll (Dynamic Bone Colliders)", &body->Ragdoll))
-	{
+	if (ImGui::Checkbox("One-Way Platform", &body->OneWayPlatform))
 		changed = true;
-		if (body->Ragdoll)
-		{
-			bool hasBoneCollider = false;
-			bool hasBoneConstraint = false;
-			for (const Rune::ColliderData& collider : body->Colliders)
-			{
-				if (collider.Target == Rune::ColliderTarget::Bone)
-					hasBoneCollider = true;
-			}
-			for (const Rune::PhysicsConstraint& constraint : body->Constraints)
-			{
-				if (constraint.BodyA.Entity == m_SelectedEntity &&
-					constraint.BodyB.Entity == m_SelectedEntity &&
-					constraint.BodyA.Collider >= 0 && constraint.BodyB.Collider >= 0)
-					hasBoneConstraint = true;
-			}
-			if (!hasBoneCollider || !hasBoneConstraint)
-			{
-				const Rune::RagdollBuildResult result = Rune::RagdollBuild(m_Scene, assets, m_SelectedEntity, 0);
-				if (result.BoneColliders > 0)
-				{
-					RUNE_INFO("Built ragdoll: {} bone colliders, {} aligned joints",
-						result.BoneColliders, result.Constraints);
-				}
-			}
-		}
-		else if (auto* animation = registry.TryGet<Rune::AnimationComponent>(m_SelectedEntity))
-		{
-			animation->BoneOverrides.clear();
-		}
-	}
-	if (body->Ragdoll)
-		ImGui::TextDisabled("Dynamic bone colliders drive the skeleton pose.");
-	if (ImGui::Button("Build Ragdoll From Skeleton"))
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Character drop-through actions ignore this body while active.");
 	{
-		const Rune::RagdollBuildResult result = Rune::RagdollBuild(m_Scene, assets, m_SelectedEntity, 0);
-		if (result.BoneColliders > 0)
+		char surface[64]{};
+		std::snprintf(surface, sizeof(surface), "%s", body->SurfaceName.c_str());
+		if (ImGui::InputText("Surface", surface, sizeof(surface)))
 		{
-			RUNE_INFO("Built ragdoll: {} bone colliders, {} aligned joints",
-				result.BoneColliders, result.Constraints);
+			body->SurfaceName = surface[0] ? surface : "Default";
 			changed = true;
 		}
-		else
-		{
-			RUNE_WARN("Cannot build ragdoll: selected entity has no skeleton");
-		}
 	}
-	if (ImGui::IsItemHovered())
-		ImGui::SetTooltip("Fits colliders along each bone and aligns swing-twist joints at bone pivots.");
+	int bodyLayer = static_cast<int>(body->CollisionLayer);
+	if (ImGui::DragInt("Collision Layer", &bodyLayer, 1, 0, 31))
+	{
+		body->CollisionLayer = static_cast<std::uint32_t>(glm::clamp(bodyLayer, 0, 31));
+		changed = true;
+	}
+	int bodyMask = static_cast<int>(body->CollisionMask);
+	if (ImGui::DragInt("Collision Mask", &bodyMask, 1, -2147483647, 2147483647))
+	{
+		body->CollisionMask = static_cast<std::uint32_t>(bodyMask);
+		changed = true;
+	}
+	if (!body->Solvers.empty())
+	{
+		int enabledSolvers = 0;
+		for (const Rune::PhysicsSolver& solver : body->Solvers)
+			enabledSolvers += solver.Enabled ? 1 : 0;
+		ImGui::Text("%zu physics solver(s), %d enabled", body->Solvers.size(), enabledSolvers);
+	}
+	ImGui::TextDisabled("Add and edit physics solvers from the Asset Editor window.");
+	ImGui::TextDisabled("Partial ragdolls, control-bone solvers and convex hulls live there.");
 
 	const auto* meshComponent = registry.TryGet<Rune::MeshComponent>(m_SelectedEntity);
 	const Rune::ModelAsset* modelAsset = meshComponent ? assets.ModelTryGet(meshComponent->Model) : nullptr;
 
 	ImGui::SeparatorText("Colliders");
 	int removeCollider = -1;
+	bool firstEntityCollider = true;
 
 	for (int colliderIndex = 0; colliderIndex < static_cast<int>(body->Colliders.size()); ++colliderIndex)
 	{
 		Rune::ColliderData& collider = body->Colliders[static_cast<std::size_t>(colliderIndex)];
+		if (collider.Target == Rune::ColliderTarget::Bone)
+			continue;
 		ImGui::PushID(colliderIndex);
 		const std::string header = collider.Name + "##collider" + std::to_string(colliderIndex);
 		if (ImGui::CollapsingHeader(header.c_str(),
-			colliderIndex == 0 ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None))
+			firstEntityCollider ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None))
 		{
 			const PhysicsFieldEditResult result = RenderColliderFields(m_Scene, m_SelectedEntity, collider, assets, modelAsset);
 			if (result.Changed)
@@ -533,6 +523,7 @@ void ClientLayer::RenderPhysicsControls()
 				removeCollider = colliderIndex;
 		}
 		ImGui::PopID();
+		firstEntityCollider = false;
 	}
 
 	if (removeCollider >= 0 && removeCollider < static_cast<int>(body->Colliders.size()))
@@ -549,95 +540,12 @@ void ClientLayer::RenderPhysicsControls()
 		changed = true;
 	}
 	ImGui::SameLine();
-	if (ImGui::Button("Add Bone Collider"))
-	{
-		const Rune::SkeletonAsset* skeleton = EntitySkeletonGet(registry, assets, m_SelectedEntity, 0);
-		if (skeleton)
-		{
-			Rune::ColliderData collider;
-			collider.Name = "Bone Collider";
-			collider.Target = Rune::ColliderTarget::Bone;
-			collider.SkeletonSlot = 0;
-			collider.BoneIndex = 0;
-			Rune::RagdollFitColliderToBone(m_Scene, assets, m_SelectedEntity, collider);
-			body->Colliders.push_back(collider);
-			changed = true;
-		}
-		else
-		{
-			RUNE_WARN("Cannot add bone collider: selected entity has no skeleton");
-		}
-	}
-	ImGui::SameLine();
 	if (ImGui::Button("Reset Properties"))
 	{
 		body->Mass = 1.0f;
 		body->Friction = 0.5f;
 		body->Restitution = 0.0f;
 		body->GravityScale = 1.0f;
-		changed = true;
-	}
-
-	ImGui::SeparatorText("Constraints");
-	const std::vector<PhysicsBodyChoice> bodyChoices = PhysicsBodyChoicesGet(m_Scene, assets);
-	int removeConstraint = -1;
-	for (int constraintIndex = 0; constraintIndex < static_cast<int>(body->Constraints.size()); ++constraintIndex)
-	{
-		Rune::PhysicsConstraint& constraint = body->Constraints[static_cast<std::size_t>(constraintIndex)];
-		ImGui::PushID(constraintIndex + 1000);
-		const std::string header = constraint.Name + "##constraint" + std::to_string(constraintIndex);
-		if (ImGui::CollapsingHeader(header.c_str(),
-			constraintIndex == 0 ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None))
-		{
-			const PhysicsFieldEditResult result = RenderConstraintFields(m_Scene, constraint, assets, bodyChoices);
-			if (result.Changed)
-				changed = true;
-			if (result.RemoveRequested)
-				removeConstraint = constraintIndex;
-		}
-		ImGui::PopID();
-	}
-
-	if (removeConstraint >= 0 && removeConstraint < static_cast<int>(body->Constraints.size()))
-	{
-		RemoveConstraintFromEntity(m_SelectedEntity, removeConstraint, false);
-		return;
-	}
-
-	if (ImGui::Button("Add Constraint"))
-	{
-		Rune::PhysicsConstraint constraint;
-		constraint.Name = "Constraint " + std::to_string(body->Constraints.size() + 1);
-		constraint.Type = Rune::ConstraintType::Fixed;
-		const int entityBodyIndex = PhysicsBodyChoiceFind(bodyChoices, Rune::PhysicsBodyRef{ m_SelectedEntity, -1 });
-		if (entityBodyIndex >= 0)
-			constraint.BodyA = bodyChoices[static_cast<std::size_t>(entityBodyIndex)].Ref;
-		else if (!bodyChoices.empty())
-			constraint.BodyA = bodyChoices.front().Ref;
-		if (!bodyChoices.empty())
-		{
-			const int otherIndex = PhysicsBodyChoiceFind(bodyChoices, constraint.BodyA) == 0 && bodyChoices.size() > 1 ? 1 : 0;
-			constraint.BodyB = bodyChoices[static_cast<std::size_t>(otherIndex)].Ref;
-		}
-		if (constraint.BodyA.Entity != Rune::InvalidEntityId &&
-			constraint.BodyB.Entity != Rune::InvalidEntityId)
-		{
-			// Place both anchors on the same world point in the current pose so the
-			// constraint starts aligned instead of snapping at the first step.
-			const glm::mat4 worldA = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyA);
-			const glm::mat4 worldB = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyB);
-			const glm::vec3 anchorWorld = glm::vec3(worldA * glm::vec4(constraint.LocalAnchorA, 1.0f));
-			constraint.LocalAnchorB = glm::vec3(glm::inverse(worldB) * glm::vec4(anchorWorld, 1.0f));
-			if (constraint.BodyA.Collider >= 0 && constraint.BodyB.Collider >= 0)
-			{
-				constraint.Type = Rune::ConstraintType::SwingTwist;
-				constraint.ConeAngle = 40.0f;
-				constraint.LimitsMin = -35.0f;
-				constraint.LimitsMax = 35.0f;
-				constraint.Friction = 0.05f;
-			}
-		}
-		body->Constraints.push_back(std::move(constraint));
 		changed = true;
 	}
 
@@ -662,21 +570,11 @@ void ClientLayer::RenderPhysicsControls()
 	}
 }
 
-void ClientLayer::AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType shape, Rune::ColliderTarget target)
+void ClientLayer::AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType shape)
 {
 	auto& registry = m_Scene.RegistryGet();
 	if (!registry.Alive(entity))
 		return;
-
-	auto& assets = Rune::Application::Get().AssetRegistryGet();
-	if (target == Rune::ColliderTarget::Bone &&
-		!EntitySkeletonGet(registry, assets, entity, 0))
-	{
-		const auto* name = registry.TryGet<Rune::NameComponent>(entity);
-		RUNE_WARN("Cannot add bone collider: '{}' has no skeleton",
-			name ? name->Name.c_str() : "Entity");
-		return;
-	}
 
 	m_History.Begin(m_Scene, m_SelectedEntity);
 	Rune::RigidBodyComponent* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
@@ -684,97 +582,20 @@ void ClientLayer::AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType 
 		body = &registry.Emplace<Rune::RigidBodyComponent>(entity);
 
 	Rune::ColliderData collider;
-	collider.Target = target;
-	if (target == Rune::ColliderTarget::Bone)
-	{
-		collider.Name = "Bone Collider";
-		collider.Shape = Rune::ColliderType::Capsule;
-		collider.SkeletonSlot = 0;
-		collider.BoneIndex = 0;
-		Rune::RagdollFitColliderToBone(m_Scene, assets, entity, collider);
-	}
-	else
-	{
-		collider.Name = "Collider " + std::to_string(body->Colliders.size() + 1);
-		collider.Shape = shape;
-	}
+	collider.Name = "Collider " + std::to_string(body->Colliders.size() + 1);
+	collider.Shape = shape;
+	if (shape == Rune::ColliderType::ConvexHull)
+		Rune::PhysicsColliderHullFit(m_Scene, Rune::Application::Get().AssetRegistryGet(), entity, collider);
 	body->Colliders.push_back(std::move(collider));
 	m_SelectedEntity = entity;
 	m_PhysicsSelection = PhysicsSelection::Collider;
 	m_SelectedColliderIndex = static_cast<int>(body->Colliders.size()) - 1;
-	m_SelectedConstraintIndex = -1;
 	m_PhysicsRebuildPending = false;
 	if (m_PhysicsWorld)
 		m_PhysicsWorld->Rebuild(m_Scene);
 	m_History.Commit(m_Scene, m_SelectedEntity);
 }
 
-void ClientLayer::AddConstraintToEntity(Rune::EntityId entity, Rune::ConstraintType type)
-{
-	auto& registry = m_Scene.RegistryGet();
-	if (!registry.Alive(entity))
-		return;
-
-	auto& assets = Rune::Application::Get().AssetRegistryGet();
-	m_History.Begin(m_Scene, m_SelectedEntity);
-	Rune::RigidBodyComponent* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
-	if (!body)
-		body = &registry.Emplace<Rune::RigidBodyComponent>(entity);
-
-	const std::vector<PhysicsBodyChoice> bodyChoices = PhysicsBodyChoicesGet(m_Scene, assets);
-	Rune::PhysicsConstraint constraint;
-	constraint.Name = "Constraint " + std::to_string(body->Constraints.size() + 1);
-	constraint.Type = type;
-	if (type == Rune::ConstraintType::Hinge)
-	{
-		constraint.LimitsMin = -45.0f;
-		constraint.LimitsMax = 45.0f;
-	}
-	else if (type == Rune::ConstraintType::Slider)
-	{
-		constraint.LimitsMin = -1.0f;
-		constraint.LimitsMax = 1.0f;
-	}
-	else if (type == Rune::ConstraintType::SwingTwist)
-	{
-		constraint.LimitsMin = -35.0f;
-		constraint.LimitsMax = 35.0f;
-		constraint.ConeAngle = 40.0f;
-		constraint.Friction = 0.05f;
-	}
-
-	const int entityBodyIndex = PhysicsBodyChoiceFind(bodyChoices, Rune::PhysicsBodyRef{ entity, -1 });
-	if (entityBodyIndex >= 0)
-		constraint.BodyA = bodyChoices[static_cast<std::size_t>(entityBodyIndex)].Ref;
-	else if (!bodyChoices.empty())
-		constraint.BodyA = bodyChoices.front().Ref;
-	if (!bodyChoices.empty())
-	{
-		const int aIndex = PhysicsBodyChoiceFind(bodyChoices, constraint.BodyA);
-		const int otherIndex = bodyChoices.size() > 1 && aIndex == 0 ? 1 : 0;
-		constraint.BodyB = bodyChoices[static_cast<std::size_t>(otherIndex)].Ref;
-	}
-	if (constraint.BodyA.Entity != Rune::InvalidEntityId &&
-		constraint.BodyB.Entity != Rune::InvalidEntityId)
-	{
-		// Place both anchors on the same world point in the current pose so the
-		// constraint starts aligned instead of snapping at the first step.
-		const glm::mat4 worldA = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyA);
-		const glm::mat4 worldB = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyB);
-		const glm::vec3 anchorWorld = glm::vec3(worldA * glm::vec4(constraint.LocalAnchorA, 1.0f));
-		constraint.LocalAnchorB = glm::vec3(glm::inverse(worldB) * glm::vec4(anchorWorld, 1.0f));
-	}
-
-	body->Constraints.push_back(std::move(constraint));
-	m_SelectedEntity = entity;
-	m_PhysicsSelection = PhysicsSelection::Constraint;
-	m_SelectedConstraintIndex = static_cast<int>(body->Constraints.size()) - 1;
-	m_SelectedColliderIndex = -1;
-	m_PhysicsRebuildPending = false;
-	if (m_PhysicsWorld)
-		m_PhysicsWorld->Rebuild(m_Scene);
-	m_History.Commit(m_Scene, m_SelectedEntity);
-}
 
 void ClientLayer::RenderSelectedPhysicsInspector()
 {
@@ -795,106 +616,6 @@ void ClientLayer::RenderSelectedPhysicsInspector()
 	}
 	ImGui::SameLine();
 	ImGui::TextDisabled("%s", name ? name->Name.c_str() : "Entity");
-
-	if (m_PhysicsSelection == PhysicsSelection::Bone)
-	{
-		const auto* mesh = registry.TryGet<Rune::MeshComponent>(m_SelectedEntity);
-		const Rune::ModelAsset* model = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
-		const Rune::SkeletonAsset* skeleton = nullptr;
-		if (model && m_SelectedBoneSkeletonSlot >= 0 &&
-			m_SelectedBoneSkeletonSlot < static_cast<int>(model->skeletonIds.size()))
-		{
-			skeleton = assets.SkeletonTryGet(
-				model->skeletonIds[static_cast<std::size_t>(m_SelectedBoneSkeletonSlot)]);
-		}
-		if (!skeleton || m_SelectedBoneIndex < 0 ||
-			m_SelectedBoneIndex >= static_cast<int>(skeleton->joints.size()))
-		{
-			ClearPhysicsSelection();
-			return;
-		}
-
-		auto jointNameGet = [&](int index) -> std::string {
-			const Rune::SkeletonJoint& item = skeleton->joints[static_cast<std::size_t>(index)];
-			return item.name.empty() ? "Bone " + std::to_string(index) : item.name;
-		};
-		const Rune::SkeletonJoint& joint = skeleton->joints[static_cast<std::size_t>(m_SelectedBoneIndex)];
-		ImGui::SeparatorText("Bone");
-		ImGui::Text("Name: %s", jointNameGet(m_SelectedBoneIndex).c_str());
-		ImGui::Text("Skeleton: %s", skeleton->name.c_str());
-		ImGui::Text("Slot: %d   Index: %d / %zu",
-			m_SelectedBoneSkeletonSlot, m_SelectedBoneIndex, skeleton->joints.size());
-		if (joint.parent >= 0 && joint.parent < static_cast<int>(skeleton->joints.size()))
-			ImGui::Text("Parent: %s", jointNameGet(joint.parent).c_str());
-		else
-			ImGui::TextUnformatted("Parent: None");
-
-		std::string childNames;
-		int childCount = 0;
-		for (int index = 0; index < static_cast<int>(skeleton->joints.size()); ++index)
-		{
-			if (skeleton->joints[static_cast<std::size_t>(index)].parent != m_SelectedBoneIndex)
-				continue;
-			if (childCount > 0)
-				childNames += ", ";
-			childNames += jointNameGet(index);
-			++childCount;
-		}
-		ImGui::Text("Children: %d", childCount);
-		if (childCount > 0)
-			ImGui::TextWrapped("%s", childNames.c_str());
-
-		const glm::mat4& bind = joint.localBind;
-		const glm::vec3 bindPosition(bind[3]);
-		glm::vec3 bindScale(glm::length(glm::vec3(bind[0])),
-			glm::length(glm::vec3(bind[1])), glm::length(glm::vec3(bind[2])));
-		if (glm::determinant(glm::mat3(bind)) < 0.0f)
-			bindScale.x = -bindScale.x;
-		glm::mat3 bindBasis(bind);
-		for (int column = 0; column < 3; ++column)
-		{
-			const float length = glm::length(bindBasis[column]);
-			if (length > 0.000001f)
-				bindBasis[column] /= length;
-		}
-		const glm::vec3 bindRotation = Rune::TransformRotationDegreesGet(glm::quat_cast(bindBasis));
-		ImGui::SeparatorText("Bind Pose");
-		ImGui::Text("Local Position: %.3f, %.3f, %.3f", bindPosition.x, bindPosition.y, bindPosition.z);
-		ImGui::Text("Local Rotation: %.1f, %.1f, %.1f", bindRotation.x, bindRotation.y, bindRotation.z);
-		ImGui::Text("Local Scale: %.3f, %.3f, %.3f", bindScale.x, bindScale.y, bindScale.z);
-
-		const auto* animation = registry.TryGet<Rune::AnimationComponent>(m_SelectedEntity);
-		const Rune::AssetId clipId = animation && animation->Animation != Rune::INVALID_ASSET_ID
-			? animation->Animation
-			: model->primaryAnimationId;
-		const Rune::AnimationAsset* clip = assets.AnimationTryGet(clipId);
-		Rune::EvaluateSkeletonJointWorldMatrices(*skeleton, clip,
-			animation ? animation->Time : 0.0f,
-			animation ? &animation->BoneOverrides : nullptr, m_BonePoseWorlds);
-		if (m_SelectedBoneIndex < static_cast<int>(m_BonePoseWorlds.size()))
-		{
-			const glm::vec3 worldPosition(m_BonePoseWorlds[static_cast<std::size_t>(m_SelectedBoneIndex)][3]);
-			ImGui::SeparatorText("Current Pose");
-			ImGui::Text("World Position: %.3f, %.3f, %.3f",
-				worldPosition.x, worldPosition.y, worldPosition.z);
-		}
-
-		int attachedColliders = 0;
-		if (const auto* body = registry.TryGet<Rune::RigidBodyComponent>(m_SelectedEntity))
-		{
-			for (const Rune::ColliderData& collider : body->Colliders)
-			{
-				if (collider.Target == Rune::ColliderTarget::Bone &&
-					collider.SkeletonSlot == m_SelectedBoneSkeletonSlot &&
-					collider.BoneIndex == m_SelectedBoneIndex && collider.Enabled)
-				{
-					++attachedColliders;
-				}
-			}
-		}
-		ImGui::Text("Bone Colliders: %d", attachedColliders);
-		return;
-	}
 
 	auto* body = registry.TryGet<Rune::RigidBodyComponent>(m_SelectedEntity);
 	if (!body)
@@ -930,29 +651,6 @@ void ClientLayer::RenderSelectedPhysicsInspector()
 			changed = true;
 		}
 	}
-	else if (m_PhysicsSelection == PhysicsSelection::Constraint)
-	{
-		if (m_SelectedConstraintIndex < 0 ||
-			m_SelectedConstraintIndex >= static_cast<int>(body->Constraints.size()))
-		{
-			ClearPhysicsSelection();
-			return;
-		}
-		Rune::PhysicsConstraint& constraint = body->Constraints[static_cast<std::size_t>(m_SelectedConstraintIndex)];
-		ImGui::SeparatorText("Constraint");
-		const std::vector<PhysicsBodyChoice> bodyChoices = PhysicsBodyChoicesGet(m_Scene, assets);
-		ImGui::PushID("focusedConstraint");
-		const PhysicsFieldEditResult result = RenderConstraintFields(m_Scene, constraint, assets, bodyChoices);
-		ImGui::PopID();
-		if (result.RemoveRequested)
-		{
-			RemoveConstraintFromEntity(m_SelectedEntity, m_SelectedConstraintIndex, false);
-		}
-		else if (result.Changed)
-		{
-			changed = true;
-		}
-	}
 
 	if (changed)
 	{
@@ -963,237 +661,286 @@ void ClientLayer::RenderSelectedPhysicsInspector()
 	}
 }
 
-bool ClientLayer::CreateConstraintBetweenBodies(Rune::EntityId ownerEntity,
-	const Rune::PhysicsBodyRef& bodyA, const Rune::PhysicsBodyRef& bodyB,
-	const BoneDragInfo* boneA, const BoneDragInfo* boneB)
+
+void ClientLayer::RenderRigBonePhysicsInspector(Rune::EntityId entity, int skeletonSlot, int selectedBone)
 {
+	if (selectedBone < 0)
+		return;
+
 	auto& registry = m_Scene.RegistryGet();
-	Rune::PhysicsBodyRef refA = bodyA;
-	Rune::PhysicsBodyRef refB = bodyB;
-	bool needsColliderA = false;
-	bool needsColliderB = false;
-	if (boneA && !ResolveBoneBodyRef(*boneA, refA, needsColliderA))
+	auto& assets = Rune::Application::Get().AssetRegistryGet();
+	if (!registry.Alive(entity))
+		return;
+	const auto* mesh = registry.TryGet<Rune::MeshComponent>(entity);
+	const Rune::ModelAsset* model = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
+	if (!model || skeletonSlot < 0 ||
+		skeletonSlot >= static_cast<int>(model->skeletonIds.size()))
 	{
-		RUNE_WARN("Cannot create constraint: source bone is missing or disabled");
-		return false;
+		return;
 	}
-	if (boneB && !ResolveBoneBodyRef(*boneB, refB, needsColliderB))
-	{
-		RUNE_WARN("Cannot create constraint: target bone is missing or disabled");
-		return false;
-	}
-	if (refA.Entity == Rune::InvalidEntityId || refB.Entity == Rune::InvalidEntityId)
-	{
-		RUNE_WARN("Cannot create constraint: both endpoints must be assigned");
-		return false;
-	}
-	const bool sameBone = boneA && boneB &&
-		boneA->Entity == boneB->Entity &&
-		boneA->SkeletonSlot == boneB->SkeletonSlot &&
-		boneA->BoneIndex == boneB->BoneIndex;
-	if (sameBone || (!needsColliderA && !needsColliderB &&
-		refA.Entity == refB.Entity && refA.Collider == refB.Collider))
-	{
-		RUNE_WARN("Cannot create constraint between the same physics body");
-		return false;
-	}
+	const Rune::SkeletonAsset* skeleton = assets.SkeletonTryGet(
+		model->skeletonIds[static_cast<std::size_t>(skeletonSlot)]);
+	if (!skeleton || selectedBone >= static_cast<int>(skeleton->joints.size()))
+		return;
 
-	const auto& assets = Rune::Application::Get().AssetRegistryGet();
-	const bool usableA = needsColliderA || PhysicsBodyRefUsableGet(registry, refA);
-	const bool usableB = needsColliderB || PhysicsBodyRefUsableGet(registry, refB);
-	if (!usableA || !usableB)
-	{
-		RUNE_WARN("Cannot create constraint: endpoint body is disabled, ragdoll-only, or missing its collider");
-		return false;
-	}
-	if (!registry.Alive(ownerEntity))
-		return false;
+	const Rune::SkeletonJoint& joint = skeleton->joints[static_cast<std::size_t>(selectedBone)];
+	const std::string boneName = joint.name.empty()
+		? "Bone " + std::to_string(selectedBone)
+		: joint.name;
+	const auto* entityName = registry.TryGet<Rune::NameComponent>(entity);
 
-	m_History.Begin(m_Scene, m_SelectedEntity);
-	if (needsColliderA)
-		refA = EnsureBoneCollider(*boneA);
-	if (needsColliderB)
-		refB = EnsureBoneCollider(*boneB);
-	if ((needsColliderA && refA.Collider < 0) || (needsColliderB && refB.Collider < 0))
-	{
-		m_History.Cancel();
-		RUNE_WARN("Cannot create constraint: failed to create a bone collider");
-		return false;
-	}
-	auto ensureRigidBody = [&](Rune::EntityId entity) -> Rune::RigidBodyComponent* {
-		Rune::RigidBodyComponent* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
-		if (!body)
-			body = &registry.Emplace<Rune::RigidBodyComponent>(entity);
-		return body;
+	ImGui::PushID("rigBonePhysics");
+	ImGui::PushID(selectedBone);
+	ImGui::SeparatorText("Bone Physics");
+	ImGui::Text("%s / %s", entityName ? entityName->Name.c_str() : "Entity", boneName.c_str());
+	ImGui::TextDisabled("Shown for the bone selected in the Asset Editor.");
+
+	bool changed = false;
+	auto* body = registry.TryGet<Rune::RigidBodyComponent>(entity);
+
+	const auto isSelectedBoneCollider = [&](const Rune::ColliderData& collider) {
+		return collider.Target == Rune::ColliderTarget::Bone &&
+			collider.SkeletonSlot == skeletonSlot &&
+			collider.BoneIndex == selectedBone;
 	};
-	if (!boneA && refA.Collider < 0)
-		ensureRigidBody(refA.Entity);
-	if (!boneB && refB.Collider < 0)
-		ensureRigidBody(refB.Entity);
-	Rune::RigidBodyComponent* ownerBody = ensureRigidBody(ownerEntity);
 
-	Rune::PhysicsConstraint constraint;
-	constraint.Name = "Constraint " + std::to_string(ownerBody->Constraints.size() + 1);
-	constraint.BodyA = refA;
-	constraint.BodyB = refB;
-	constraint.Type = Rune::ConstraintType::Fixed;
-	if (refA.Collider >= 0 && refB.Collider >= 0)
+	std::vector<int> selectedColliderIndices;
+	if (body)
 	{
+		for (int index = 0; index < static_cast<int>(body->Colliders.size()); ++index)
+		{
+			if (isSelectedBoneCollider(body->Colliders[static_cast<std::size_t>(index)]))
+				selectedColliderIndices.push_back(index);
+		}
+	}
+
+	ImGui::SeparatorText("Colliders");
+	int removeCollider = -1;
+	int shownColliderCount = 0;
+	for (const int colliderIndex : selectedColliderIndices)
+	{
+		auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!currentBody || colliderIndex >= static_cast<int>(currentBody->Colliders.size()))
+			break;
+		Rune::ColliderData& collider = currentBody->Colliders[static_cast<std::size_t>(colliderIndex)];
+		ImGui::PushID(colliderIndex);
+		const std::string header = collider.Name + "##rigBoneCollider" + std::to_string(colliderIndex);
+		if (ImGui::CollapsingHeader(header.c_str(),
+			shownColliderCount == 0 ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None))
+		{
+			const PhysicsFieldEditResult result =
+				RenderColliderFields(m_Scene, entity, collider, assets, model);
+			if (result.Changed)
+				changed = true;
+			if (result.RemoveRequested)
+				removeCollider = colliderIndex;
+		}
+		ImGui::PopID();
+		++shownColliderCount;
+	}
+	if (removeCollider >= 0)
+	{
+		RemoveColliderFromEntity(entity, removeCollider, false);
+		ImGui::PopID();
+		ImGui::PopID();
+		return;
+	}
+
+	if (ImGui::Button("Add Bone Convex Hull Collider"))
+	{
+		Rune::RigidBodyComponent* targetBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!targetBody)
+			targetBody = &registry.Emplace<Rune::RigidBodyComponent>(entity);
+		Rune::ColliderData collider;
+		collider.Name = "Bone Hull (" + boneName + ")";
+		collider.Target = Rune::ColliderTarget::Bone;
+		collider.Shape = Rune::ColliderType::ConvexHull;
+		collider.SkeletonSlot = skeletonSlot;
+		collider.BoneIndex = selectedBone;
+		Rune::PhysicsFitColliderToBone(m_Scene, assets, entity, collider);
+		targetBody->Colliders.push_back(std::move(collider));
+		changed = true;
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Add Capsule Collider"))
+	{
+		Rune::RigidBodyComponent* targetBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!targetBody)
+			targetBody = &registry.Emplace<Rune::RigidBodyComponent>(entity);
+		Rune::ColliderData collider;
+		collider.Name = "Bone Collider (" + boneName + ")";
+		collider.Target = Rune::ColliderTarget::Bone;
+		collider.Shape = Rune::ColliderType::Capsule;
+		collider.SkeletonSlot = skeletonSlot;
+		collider.BoneIndex = selectedBone;
+		Rune::PhysicsFitColliderToBone(m_Scene, assets, entity, collider);
+		targetBody->Colliders.push_back(std::move(collider));
+		changed = true;
+	}
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Fits a capsule/sphere from the bone segment.");
+
+	body = registry.TryGet<Rune::RigidBodyComponent>(entity);
+	const auto referencesSelectedBone = [&](const Rune::PhysicsBodyRef& ref) {
+		return ref.IsBone() &&
+			ref.Entity == entity &&
+			ref.SkeletonSlot == skeletonSlot &&
+			ref.BoneIndex == selectedBone;
+	};
+
+	ImGui::SeparatorText("Constraints");
+	std::vector<int> constraintIndices;
+	if (body)
+	{
+		for (int index = 0; index < static_cast<int>(body->Constraints.size()); ++index)
+		{
+			const Rune::PhysicsConstraint& constraint = body->Constraints[static_cast<std::size_t>(index)];
+			if (referencesSelectedBone(constraint.BodyA) || referencesSelectedBone(constraint.BodyB))
+				constraintIndices.push_back(index);
+		}
+	}
+
+	const std::vector<PhysicsBodyChoice> bodyChoices = PhysicsBodyChoicesGet(m_Scene, assets);
+	int removeConstraint = -1;
+	int shownConstraintCount = 0;
+	for (const int constraintIndex : constraintIndices)
+	{
+		auto* currentBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!currentBody || constraintIndex >= static_cast<int>(currentBody->Constraints.size()))
+			break;
+		Rune::PhysicsConstraint& constraint =
+			currentBody->Constraints[static_cast<std::size_t>(constraintIndex)];
+		const bool selectedForGizmo = m_RigSelectedConstraint == constraintIndex;
+		ImGui::PushID(constraintIndex + 1000);
+		if (selectedForGizmo)
+			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.9f, 1.0f, 1.0f));
+		const std::string header = (selectedForGizmo ? "[Gizmo] " : "") + constraint.Name +
+			"##rigBoneConstraint" + std::to_string(constraintIndex);
+		const bool constraintOpen = ImGui::CollapsingHeader(header.c_str(),
+			shownConstraintCount == 0 ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None);
+		if (selectedForGizmo)
+			ImGui::PopStyleColor();
+		if (constraintOpen)
+		{
+			const auto beginHandle = [&](int handle, const char* label) {
+				const bool active = selectedForGizmo && m_RigConstraintHandle == handle;
+				if (ImGui::SmallButton(active ? (std::string("[") + label + "]").c_str() : label))
+				{
+					m_RigSelectedConstraint = constraintIndex;
+					m_RigConstraintHandle = handle;
+					m_RigConstraintGizmo = true;
+				}
+				ImGui::SameLine();
+			};
+			beginHandle(0, "Anchor A Gizmo");
+			beginHandle(1, "Anchor B Gizmo");
+			if (constraint.Type == Rune::ConstraintType::Hinge ||
+				constraint.Type == Rune::ConstraintType::Slider ||
+				constraint.Type == Rune::ConstraintType::SwingTwist)
+				beginHandle(2, "Axis Gizmo");
+			if (selectedForGizmo && ImGui::SmallButton("Clear Gizmo"))
+			{
+				m_RigSelectedConstraint = -1;
+				m_RigConstraintGizmo = false;
+			}
+			else
+				ImGui::NewLine();
+			if (selectedForGizmo)
+			{
+				ImGui::TextColored(ImVec4(0.45f, 0.9f, 1.0f, 1.0f),
+					"Viewport handle active: %s (drag the gizmo in the Rig Viewport).",
+					m_RigConstraintHandle == 0 ? "Anchor A" :
+					m_RigConstraintHandle == 1 ? "Anchor B" : "Axis");
+			}
+			const PhysicsFieldEditResult result =
+				RenderConstraintFields(m_Scene, constraint, assets, bodyChoices);
+			if (result.Changed)
+				changed = true;
+			if (result.RemoveRequested)
+				removeConstraint = constraintIndex;
+		}
+		ImGui::PopID();
+		++shownConstraintCount;
+	}
+	if (removeConstraint >= 0)
+	{
+		if (m_RigSelectedConstraint == removeConstraint)
+		{
+			m_RigSelectedConstraint = -1;
+			m_RigConstraintGizmo = false;
+		}
+		else if (m_RigSelectedConstraint > removeConstraint)
+			--m_RigSelectedConstraint;
+		RemoveConstraintFromEntity(entity, removeConstraint, false);
+		ImGui::PopID();
+		ImGui::PopID();
+		return;
+	}
+
+	const int parentBone = joint.parent;
+	const bool hasParent = parentBone >= 0 && parentBone < static_cast<int>(skeleton->joints.size());
+	ImGui::BeginDisabled(!hasParent);
+	if (ImGui::Button("Add Constraint to Parent"))
+	{
+		Rune::RigidBodyComponent* targetBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!targetBody)
+			targetBody = &registry.Emplace<Rune::RigidBodyComponent>(entity);
+		Rune::PhysicsConstraint constraint;
+		constraint.Name = "Constraint " + std::to_string(targetBody->Constraints.size() + 1);
 		constraint.Type = Rune::ConstraintType::SwingTwist;
+		constraint.BodyA = Rune::PhysicsBodyRef::BoneTarget(entity, skeletonSlot, selectedBone);
+		constraint.BodyB = Rune::PhysicsBodyRef::BoneTarget(entity, skeletonSlot, parentBone);
 		constraint.LimitsMin = -35.0f;
 		constraint.LimitsMax = 35.0f;
 		constraint.ConeAngle = 40.0f;
 		constraint.Friction = 0.05f;
+		const glm::mat4 worldA = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyA);
+		const glm::mat4 worldB = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyB);
+		const glm::vec3 anchorWorld = glm::vec3(worldA * glm::vec4(constraint.LocalAnchorA, 1.0f));
+		constraint.LocalAnchorB = glm::vec3(glm::inverse(worldB) * glm::vec4(anchorWorld, 1.0f));
+		targetBody->Constraints.push_back(std::move(constraint));
+		m_RigSelectedConstraint = static_cast<int>(targetBody->Constraints.size()) - 1;
+		m_RigConstraintHandle = 0;
+		m_RigConstraintGizmo = true;
+		changed = true;
 	}
-	// Place both anchors on the same world point in the current pose so the
-	// constraint starts aligned instead of snapping at the first step.
-	const glm::mat4 worldA = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyA);
-	const glm::mat4 worldB = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyB);
-	const glm::vec3 anchorWorld = glm::vec3(worldA * glm::vec4(constraint.LocalAnchorA, 1.0f));
-	constraint.LocalAnchorB = glm::vec3(glm::inverse(worldB) * glm::vec4(anchorWorld, 1.0f));
-
-	const std::string constraintName = constraint.Name;
-	ownerBody->Constraints.push_back(std::move(constraint));
-	m_SelectedEntity = ownerEntity;
-	m_PhysicsSelection = PhysicsSelection::Constraint;
-	m_SelectedConstraintIndex = static_cast<int>(ownerBody->Constraints.size()) - 1;
-	m_SelectedColliderIndex = -1;
-	m_PhysicsRebuildPending = false;
-	if (m_PhysicsWorld)
-		m_PhysicsWorld->Rebuild(m_Scene);
-	m_History.Commit(m_Scene, m_SelectedEntity);
-	RUNE_INFO("Created constraint '{}' on entity {}", constraintName, static_cast<unsigned long long>(ownerEntity));
-	return true;
-}
-
-bool ClientLayer::SetConstraintEndpoint(Rune::EntityId ownerEntity, int constraintIndex, bool bodyA,
-	const Rune::PhysicsBodyRef& endpoint, const BoneDragInfo* endpointBone)
-{
-	auto& registry = m_Scene.RegistryGet();
-	Rune::PhysicsBodyRef resolved = endpoint;
-	bool needsCollider = false;
-	if (endpointBone && !ResolveBoneBodyRef(*endpointBone, resolved, needsCollider))
+	ImGui::EndDisabled();
+	if (!hasParent && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+		ImGui::SetTooltip("Root bone has no parent joint to constrain.");
+	if (ImGui::Button("Constrain to Entity Body (Fixed)"))
 	{
-		RUNE_WARN("Cannot bind constraint endpoint: bone is missing or disabled");
-		return false;
+		Rune::RigidBodyComponent* targetBody = registry.TryGet<Rune::RigidBodyComponent>(entity);
+		if (!targetBody)
+			targetBody = &registry.Emplace<Rune::RigidBodyComponent>(entity);
+		Rune::PhysicsConstraint constraint;
+		constraint.Name = "Constraint " + std::to_string(targetBody->Constraints.size() + 1);
+		constraint.Type = Rune::ConstraintType::Fixed;
+		constraint.BodyA = Rune::PhysicsBodyRef::BoneTarget(entity, skeletonSlot, selectedBone);
+		constraint.BodyB = Rune::PhysicsBodyRef::EntityTarget(entity);
+		const glm::mat4 worldA = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyA);
+		const glm::mat4 worldB = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, constraint.BodyB);
+		const glm::vec3 anchorWorld = glm::vec3(worldA[3]);
+		constraint.LocalAnchorA = { 0.0f, 0.0f, 0.0f };
+		constraint.LocalAnchorB = glm::vec3(glm::inverse(worldB) * glm::vec4(anchorWorld, 1.0f));
+		targetBody->Constraints.push_back(std::move(constraint));
+		m_RigSelectedConstraint = static_cast<int>(targetBody->Constraints.size()) - 1;
+		m_RigConstraintHandle = 0;
+		m_RigConstraintGizmo = true;
+		changed = true;
 	}
-	if (!registry.Alive(ownerEntity) || !registry.Alive(resolved.Entity))
-		return false;
-	auto* ownerBody = registry.TryGet<Rune::RigidBodyComponent>(ownerEntity);
-	if (!ownerBody || constraintIndex < 0 || constraintIndex >= static_cast<int>(ownerBody->Constraints.size()))
-		return false;
-	const Rune::PhysicsBodyRef other = bodyA
-		? ownerBody->Constraints[static_cast<std::size_t>(constraintIndex)].BodyB
-		: ownerBody->Constraints[static_cast<std::size_t>(constraintIndex)].BodyA;
-	if (!needsCollider && other.Entity == resolved.Entity && other.Collider == resolved.Collider)
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Anchor this bone (including control bones) to the entity rigid body. The entity body is kept active while constrained.");
+
+	if (changed)
 	{
-		RUNE_WARN("Cannot bind both constraint endpoints to the same physics body");
-		return false;
-	}
-	if (!needsCollider && !PhysicsBodyRefUsableGet(registry, resolved))
-	{
-		RUNE_WARN("Cannot bind constraint endpoint: body is disabled, ragdoll-only, or missing its collider");
-		return false;
+		if (ImGui::IsAnyItemActive())
+			m_PhysicsRebuildPending = true;
+		else if (m_PhysicsWorld)
+			m_PhysicsWorld->Rebuild(m_Scene);
 	}
 
-	const auto& assets = Rune::Application::Get().AssetRegistryGet();
-	m_History.Begin(m_Scene, m_SelectedEntity);
-	if (needsCollider)
-	{
-		resolved = EnsureBoneCollider(*endpointBone);
-		if (resolved.Collider < 0)
-		{
-			m_History.Cancel();
-			RUNE_WARN("Cannot bind constraint endpoint: failed to create a bone collider");
-			return false;
-		}
-	}
-	else if (resolved.Collider < 0 && !registry.TryGet<Rune::RigidBodyComponent>(resolved.Entity))
-	{
-		registry.Emplace<Rune::RigidBodyComponent>(resolved.Entity);
-	}
-
-	ownerBody = registry.TryGet<Rune::RigidBodyComponent>(ownerEntity);
-	if (!ownerBody || constraintIndex < 0 || constraintIndex >= static_cast<int>(ownerBody->Constraints.size()))
-	{
-		m_History.Cancel();
-		return false;
-	}
-	Rune::PhysicsConstraint& constraint = ownerBody->Constraints[static_cast<std::size_t>(constraintIndex)];
-
-	// Keep the existing world anchor of the opposite endpoint fixed while the
-	// newly bound body's local anchor is computed in its current pose.
-	glm::vec3 anchorWorld{ 0.0f };
-	const bool otherValid = other.Entity != Rune::InvalidEntityId;
-	if (otherValid)
-	{
-		const glm::mat4 worldOther = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, other);
-		anchorWorld = glm::vec3(worldOther * glm::vec4(bodyA ? constraint.LocalAnchorB : constraint.LocalAnchorA, 1.0f));
-	}
-	if (bodyA)
-		constraint.BodyA = resolved;
-	else
-		constraint.BodyB = resolved;
-
-	if (otherValid)
-	{
-		const glm::mat4 worldEndpoint = Rune::PhysicsBodyWorldTransformGet(m_Scene, assets, resolved);
-		const glm::vec3 localAnchor = glm::vec3(glm::inverse(worldEndpoint) * glm::vec4(anchorWorld, 1.0f));
-		if (bodyA)
-			constraint.LocalAnchorA = localAnchor;
-		else
-			constraint.LocalAnchorB = localAnchor;
-	}
-	else
-	{
-		if (bodyA)
-			constraint.LocalAnchorA = glm::vec3(0.0f);
-		else
-			constraint.LocalAnchorB = glm::vec3(0.0f);
-	}
-
-	m_SelectedEntity = ownerEntity;
-	m_PhysicsSelection = PhysicsSelection::Constraint;
-	m_SelectedConstraintIndex = constraintIndex;
-	m_SelectedColliderIndex = -1;
-	m_PhysicsRebuildPending = false;
-	if (m_PhysicsWorld)
-		m_PhysicsWorld->Rebuild(m_Scene);
-	m_History.Commit(m_Scene, m_SelectedEntity);
-	RUNE_INFO("Bound constraint {} endpoint {} on entity {}", constraintIndex, bodyA ? "A" : "B",
-		static_cast<unsigned long long>(ownerEntity));
-	return true;
-}
-
-bool ClientLayer::MoveConstraintToEntity(Rune::EntityId ownerEntity, int constraintIndex, Rune::EntityId targetEntity)
-{
-	auto& registry = m_Scene.RegistryGet();
-	if (ownerEntity == targetEntity || !registry.Alive(ownerEntity) || !registry.Alive(targetEntity))
-		return false;
-	auto* sourceBody = registry.TryGet<Rune::RigidBodyComponent>(ownerEntity);
-	if (!sourceBody || constraintIndex < 0 || constraintIndex >= static_cast<int>(sourceBody->Constraints.size()))
-		return false;
-
-	m_History.Begin(m_Scene, m_SelectedEntity);
-	Rune::PhysicsConstraint moved = sourceBody->Constraints[static_cast<std::size_t>(constraintIndex)];
-	sourceBody->Constraints.erase(sourceBody->Constraints.begin() + constraintIndex);
-
-	Rune::RigidBodyComponent* targetBody = registry.TryGet<Rune::RigidBodyComponent>(targetEntity);
-	if (!targetBody)
-		targetBody = &registry.Emplace<Rune::RigidBodyComponent>(targetEntity);
-	targetBody->Constraints.push_back(std::move(moved));
-
-	m_SelectedEntity = targetEntity;
-	m_PhysicsSelection = PhysicsSelection::Constraint;
-	m_SelectedConstraintIndex = static_cast<int>(targetBody->Constraints.size()) - 1;
-	m_SelectedColliderIndex = -1;
-	m_PhysicsRebuildPending = false;
-	if (m_PhysicsWorld)
-		m_PhysicsWorld->Rebuild(m_Scene);
-	m_History.Commit(m_Scene, m_SelectedEntity);
-	RUNE_INFO("Moved constraint from entity {} to entity {}",
-		static_cast<unsigned long long>(ownerEntity), static_cast<unsigned long long>(targetEntity));
-	return true;
+	ImGui::PopID();
+	ImGui::PopID();
 }
 
 void ClientLayer::RemoveColliderFromEntity(Rune::EntityId entity, int colliderIndex, bool recordHistory)
@@ -1209,32 +956,8 @@ void ClientLayer::RemoveColliderFromEntity(Rune::EntityId entity, int colliderIn
 	if (recordHistory)
 		m_History.Begin(m_Scene, m_SelectedEntity);
 
-	// Constraints referencing the removed bone collider cannot survive;
-	// constraints referencing later colliders shift down with the vector.
-	registry.EachEntity([&](Rune::EntityId owner) {
-		auto* ownerBody = registry.TryGet<Rune::RigidBodyComponent>(owner);
-		if (!ownerBody)
-			return;
-		auto& constraints = ownerBody->Constraints;
-		for (int index = static_cast<int>(constraints.size()) - 1; index >= 0; --index)
-		{
-			Rune::PhysicsConstraint& constraint = constraints[static_cast<std::size_t>(index)];
-			bool remove = false;
-			auto updateRef = [&](Rune::PhysicsBodyRef& ref) {
-				if (ref.Entity != entity || ref.Collider < 0)
-					return;
-				if (ref.Collider == colliderIndex)
-					remove = true;
-				else if (ref.Collider > colliderIndex)
-					--ref.Collider;
-			};
-			updateRef(constraint.BodyA);
-			updateRef(constraint.BodyB);
-			if (remove)
-				constraints.erase(constraints.begin() + index);
-		}
-	});
-
+	// Constraints target bones directly, so removing a collider never invalidates
+	// or reindexes them.
 	body = registry.TryGet<Rune::RigidBodyComponent>(entity);
 	if (body && colliderIndex < static_cast<int>(body->Colliders.size()))
 		body->Colliders.erase(body->Colliders.begin() + colliderIndex);

@@ -221,10 +221,18 @@ void ClientLayer::RenderPhysicsDebugMenu()
 	ImGui::MenuItem("Enabled", nullptr, &m_PhysicsDebugSettings.Enabled);
 
 	ImGui::BeginDisabled(!m_PhysicsDebugSettings.Enabled);
+	ImGui::MenuItem("Bones", nullptr, &m_PhysicsDebugSettings.Bones);
 	ImGui::MenuItem("Colliders", nullptr, &m_PhysicsDebugSettings.Colliders);
 	ImGui::MenuItem("Bone Colliders", nullptr, &m_PhysicsDebugSettings.BoneColliders);
 	ImGui::MenuItem("Constraints", nullptr, &m_PhysicsDebugSettings.Constraints);
 	ImGui::MenuItem("Constraint Axes", nullptr, &m_PhysicsDebugSettings.ConstraintAxes);
+	ImGui::MenuItem("IK Links", nullptr, &m_PhysicsDebugSettings.IkLinks);
+	ImGui::MenuItem("Sockets", nullptr, &m_PhysicsDebugSettings.Sockets);
+	ImGui::MenuItem("Rig Constraints", nullptr, &m_PhysicsDebugSettings.RigConstraints);
+	ImGui::MenuItem("Solver Bones", nullptr, &m_PhysicsDebugSettings.SolverBones);
+	ImGui::MenuItem("Control Shapes", nullptr, &m_PhysicsDebugSettings.ControlShapes);
+	ImGui::MenuItem("Character Controllers", nullptr, &m_PhysicsDebugSettings.CharacterControllers);
+	ImGui::MenuItem("Character Debug", nullptr, &m_PhysicsDebugSettings.CharacterDebug);
 	ImGui::EndDisabled();
 	ImGui::PopItemFlag();
 
@@ -620,7 +628,9 @@ void ClientLayer::EnsurePanelsInDockSpace()
 		// Panel is not part of this layout's dock tree (e.g. it was never shown
 		// in this layout): attach it to the bottom tab group when one exists,
 		// otherwise the right column or the central node.
-		ImGuiDockNode* target = findNodeWithWindow(root, "Console");
+		ImGuiDockNode* target = nullptr;
+		if (!target)
+			target = findNodeWithWindow(root, "Console");
 		if (!target)
 			target = findNodeWithWindow(root, "Asset Drawer");
 		if (!target)

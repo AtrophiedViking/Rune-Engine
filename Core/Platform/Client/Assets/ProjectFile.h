@@ -1,6 +1,7 @@
 #pragma once
 #include "AssetRegistry.h"
 #include "../ECS/Resource/Scene.h"
+#include "../Input/InputSystem.h"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -87,6 +88,130 @@ namespace Rune
 		glm::mat4 LocalOffset{ 1.0f };
 	};
 
+	// Editor-edited name or control flag on an imported (non-created) joint.
+	struct ProjectSkeletonJointEditEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		bool Control = false;
+		std::string Name;
+	};
+
+	// Editor-created control bone appended to a skeleton. LocalBind is the
+	// effective local bind transform relative to ParentIndex.
+	struct ProjectSkeletonControlBoneEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		std::int32_t ParentIndex = -1;
+		std::string Name;
+		glm::mat4 LocalBind{ 1.0f };
+	};
+
+	// Editor-created deform bone appended to a skeleton.
+	struct ProjectSkeletonAddedBoneEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		std::int32_t ParentIndex = -1;
+		std::string Name;
+		glm::mat4 LocalBind{ 1.0f };
+	};
+
+	struct ProjectSkeletonIkSolverEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::string Name;
+		SkeletonIkType Type = SkeletonIkType::Ccd;
+		std::int32_t EndBone = -1;
+		std::int32_t TargetBone = -1;
+		std::int32_t ChainRootBone = -1;
+		std::int32_t ChainLength = 2;
+		std::int32_t Iterations = 16;
+		std::int32_t PoleBone = -1;
+		glm::vec3 PoleVector{ 0.0f };
+		float Weight = 1.0f;
+		float MaxAngleDegrees = 180.0f;
+		bool Stretch = false;
+		bool Enabled = true;
+		std::string SwitchAction;
+	};
+
+	struct ProjectSkeletonBindEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		glm::mat4 LocalBind{ 1.0f };
+	};
+
+	struct ProjectSkeletonRigConstraintEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::string Name;
+		SkeletonRigConstraintType Type = SkeletonRigConstraintType::CopyTransform;
+		std::int32_t TargetBone = -1;
+		std::int32_t SourceBone = -1;
+		bool CopyPosition = true;
+		bool CopyRotation = true;
+		bool CopyScale = true;
+		float Weight = 1.0f;
+		bool Enabled = true;
+		glm::mat4 Offset{ 1.0f };
+	};
+
+	struct ProjectSkeletonSocketEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::string Name;
+		std::int32_t BoneIndex = -1;
+		glm::mat4 LocalTransform{ 1.0f };
+	};
+
+	struct ProjectSkeletonBindingEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		std::string Action;
+		SkeletonControlChannel Channel = SkeletonControlChannel::PositionX;
+		float Scale = 1.0f;
+		bool Enabled = true;
+		SkeletonControlBindingTarget Target = SkeletonControlBindingTarget::BoneChannel;
+		std::string TargetName;
+	};
+
+	struct ProjectSkeletonControlStyleEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		std::int32_t BoneIndex = -1;
+		SkeletonControlShape Shape = SkeletonControlShape::Circle;
+		glm::vec3 Color{ 0.2f, 0.9f, 1.0f };
+		float Size = 0.08f;
+	};
+
+	struct ProjectSkeletonHumanoidEntry
+	{
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		SkeletonHumanoidProfile Profile;
+	};
+
+	struct ProjectRetargetAnimationEntry
+	{
+		AssetId Id = INVALID_ASSET_ID;
+		AssetId Model = INVALID_ASSET_ID;
+		std::uint32_t SkeletonIndex = 0;
+		AnimationAsset Animation;
+	};
+
 	struct ProjectFile
 	{
 		std::string Name;
@@ -101,6 +226,19 @@ namespace Rune
 		std::vector<ProjectOwnedAssetEntry> Animations;    // animation id -> model + index
 		std::vector<ProjectOwnedAssetEntry> ModelTextures; // embedded texture id -> model + index
 		std::vector<ProjectSkeletonBoneEntry> SkeletonBones; // editor joint reparent edits
+		std::vector<ProjectSkeletonJointEditEntry> SkeletonJointEdits; // renamed / control-toggled imported joints
+		std::vector<ProjectSkeletonControlBoneEntry> SkeletonControlBones; // editor-created control joints
+		std::vector<ProjectSkeletonAddedBoneEntry> SkeletonAddedBones; // editor-created deform joints
+		std::vector<ProjectSkeletonIkSolverEntry> SkeletonIkSolvers; // editor-authored IK solvers
+		std::vector<ProjectSkeletonBindEntry> SkeletonBinds; // imported control bind overrides
+		std::vector<ProjectSkeletonRigConstraintEntry> SkeletonRigConstraints;
+		std::vector<ProjectSkeletonSocketEntry> SkeletonSockets;
+		std::vector<ProjectSkeletonBindingEntry> SkeletonBindings;
+		std::vector<ProjectSkeletonControlStyleEntry> SkeletonControlStyles;
+		std::vector<ProjectSkeletonHumanoidEntry> SkeletonHumanoids;
+		std::vector<ProjectRetargetAnimationEntry> RetargetAnimations; // editor-generated clips
+		std::vector<InputAction> InputActions;
+		std::vector<InputContext> InputContexts;
 	};
 
 	bool ProjectFileExists(const std::filesystem::path& projectDirectory);

@@ -13,6 +13,7 @@
 #include "imgui.h"
 #include "Editor/EditorCamera.h"
 #include "Editor/EditorHistory.h"
+#include "Editor/CharacterWidgets.h"
 #include "GUI/GuiInput.h"
 #include "Panels/AssetDrawerPanel.h"
 #include "Panels/ConsolePanel.h"
@@ -25,12 +26,27 @@ namespace Rune
 {
 	class ViewportRenderer;
 	class PhysicsWorld;
+	class Window;
 }
+
+class RigEditorLayer;
+
+struct ClientEditorLaunchOptions
+{
+	std::string OpenRigEntity;
+	std::string RigBone;
+	std::string AssetPanel;
+	std::string AssetLayout;
+	int CharacterTab = -1;
+	bool PreviewCharacter = false;
+};
 
 class ClientLayer : public Rune::Layer
 {
+	friend class RigEditorLayer;
 public:
-	ClientLayer(const std::filesystem::path& projectDirectory);
+	ClientLayer(const std::filesystem::path& projectDirectory,
+		const ClientEditorLaunchOptions& launchOptions = {});
 	~ClientLayer() override;
 
 	void OnUpdate(float ts) override;
@@ -73,15 +89,6 @@ private:
 	{
 		None,
 		Collider,
-		Constraint,
-		Bone,
-	};
-
-	struct BoneDragInfo
-	{
-		Rune::EntityId Entity = Rune::InvalidEntityId;
-		int SkeletonSlot = 0;
-		int BoneIndex = -1;
 	};
 
 	void BuildWorkspaceLayout(size_t layoutIndex, bool force = false);
@@ -113,11 +120,9 @@ private:
 	void RenderPhysicsDebugMenu();
 	void RenderSceneGraph();
 	void RenderEntityNode(Rune::EntityId entity);
-	void RenderBoneNode(Rune::EntityId entity, int skeletonSlot, const Rune::SkeletonAsset& skeleton,
-		int jointIndex, const std::vector<std::vector<int>>& children);
+	void OpenRigEditor(Rune::EntityId entity);
 	void RenderEntityContextMenu();
 	void RenderColliderContextMenu();
-	void RenderConstraintContextMenu();
 	void AttachScriptToEntity(Rune::EntityId entity, Rune::AssetId scriptId);
 	void DetachScriptFromEntity(Rune::EntityId entity, Rune::AssetId scriptId);
 	Rune::AssetId CreateLuaScriptForEntity(Rune::EntityId entity);
@@ -127,14 +132,9 @@ private:
 	void SelectScript(Rune::AssetId scriptId);
 	void OpenGameplaySource();
 	void AcceptEntityDrop(Rune::EntityId parent);
-	void AcceptBodyRefDrop(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& targetRef,
-		int existingConstraintIndex = -1, bool existingBodyA = false);
-	void AcceptBoneDrop(Rune::EntityId entity, int skeletonSlot, int jointIndex);
-	void AcceptConstraintGroupDrop(Rune::EntityId entity);
 	void ReparentEntity(Rune::EntityId child, Rune::EntityId parent);
 	void SetEntityMesh(Rune::EntityId entity, Rune::AssetId modelId);
-	void AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType shape, Rune::ColliderTarget target = Rune::ColliderTarget::Entity);
-	void AddConstraintToEntity(Rune::EntityId entity, Rune::ConstraintType type);
+	void AddColliderToEntity(Rune::EntityId entity, Rune::ColliderType shape);
 	void RemoveColliderFromEntity(Rune::EntityId entity, int colliderIndex, bool recordHistory = true);
 	void RemoveConstraintFromEntity(Rune::EntityId entity, int constraintIndex, bool recordHistory = true);
 	void RenderViewport();
@@ -149,20 +149,11 @@ private:
 	void SelectMaterial(Rune::EntityId entity, Rune::AssetId materialId);
 	void RenderPhysicsControls();
 	void RenderSelectedPhysicsInspector();
+	void RenderRigBonePhysicsInspector(Rune::EntityId entity, int skeletonSlot, int selectedBone);
 	void SelectEntity(Rune::EntityId entity);
 	void ClearPhysicsSelection();
 	void SelectCollider(Rune::EntityId entity, int colliderIndex);
-	void SelectConstraint(Rune::EntityId entity, int constraintIndex);
-	void SelectBone(Rune::EntityId entity, int skeletonSlot, int boneIndex);
 	void ValidatePhysicsSelection();
-	bool ResolveBoneBodyRef(const BoneDragInfo& bone, Rune::PhysicsBodyRef& resolved, bool& needsCollider) const;
-	Rune::PhysicsBodyRef EnsureBoneCollider(const BoneDragInfo& bone);
-	bool CreateConstraintBetweenBodies(Rune::EntityId ownerEntity, const Rune::PhysicsBodyRef& bodyA, const Rune::PhysicsBodyRef& bodyB,
-		const BoneDragInfo* boneA = nullptr, const BoneDragInfo* boneB = nullptr);
-	bool SetConstraintEndpoint(Rune::EntityId ownerEntity, int constraintIndex, bool bodyA, const Rune::PhysicsBodyRef& endpoint,
-		const BoneDragInfo* endpointBone = nullptr);
-	bool MoveConstraintToEntity(Rune::EntityId ownerEntity, int constraintIndex, Rune::EntityId targetEntity);
-	void ReparentBone(Rune::EntityId entity, int skeletonSlot, int boneIndex, int newParentBoneIndex);
 	void RenderPhysicsPanel();
 	void TrackEditHistory(const Rune::SceneSnapshot& beforeFrame, bool& active);
 	void DeleteSelectedEntity();
@@ -189,22 +180,16 @@ private:
 	Rune::AssetId m_SelectedMaterial = Rune::INVALID_ASSET_ID;
 	PhysicsSelection m_PhysicsSelection = PhysicsSelection::None;
 	int m_SelectedColliderIndex = -1;
-	int m_SelectedConstraintIndex = -1;
-	int m_SelectedBoneSkeletonSlot = -1;
-	int m_SelectedBoneIndex = -1;
-	std::vector<glm::mat4> m_BonePoseWorlds;
+	// Shared with the active Rig Editor window for constraint handle editing.
+	int m_RigSelectedConstraint = -1;
+	int m_RigConstraintHandle = 0; // 0 anchor A, 1 anchor B, 2 axis
+	bool m_RigConstraintGizmo = false;
 	Rune::EntityId m_ContextEntity = Rune::InvalidEntityId;
 	bool m_OpenEntityContextMenu = false;
-	Rune::EntityId m_ContextConstraintEntity = Rune::InvalidEntityId;
-	int m_ContextConstraintIndex = -1;
-	bool m_OpenConstraintContextMenu = false;
 	Rune::EntityId m_ContextColliderEntity = Rune::InvalidEntityId;
 	int m_ContextColliderIndex = -1;
 	bool m_OpenColliderContextMenu = false;
-	BoneDragInfo m_PendingBoneSource;
-	BoneDragInfo m_PendingBoneTarget;
-	BoneDragInfo m_ExpandBone;
-	bool m_PendingBoneReparent = false;
+	std::weak_ptr<Rune::Window> m_RigEditorWindow;
 	std::unique_ptr<Rune::ViewportRenderer> m_ViewportRenderer;
 	std::unique_ptr<Rune::PhysicsWorld> m_PhysicsWorld;
 	VkDescriptorSet m_ViewportTexture = VK_NULL_HANDLE;
@@ -240,5 +225,16 @@ private:
 	bool m_InspectorEditActive = false;
 	bool m_FocusViewportRequested = false;
 	Rune::EditorHistory m_History;
+	CharacterUi::TelemetryBuffer m_CharacterTelemetry;
+	Rune::EntityId m_CharacterTelemetryEntity = Rune::InvalidEntityId;
+	std::string m_StartupOpenRigEntity;
+	std::string m_StartupRigBone;
+	std::string m_StartupAssetPanel;
+	std::string m_StartupAssetLayout;
+	std::string m_PendingRigBone;
+	int m_StartupCharacterTab = -1;
+	bool m_StartupPreviewCharacter = false;
+	int m_PendingRigCharacterTab = -1;
+	bool m_PendingRigPreviewCharacter = false;
 	float m_Time = 0.0f;
 };

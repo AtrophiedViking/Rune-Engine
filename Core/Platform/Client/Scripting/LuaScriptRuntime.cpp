@@ -1,6 +1,12 @@
 #include "LuaScriptRuntime.h"
 #include "ScriptAsset.h"
+#include "../Animation/AnimationSampler.h"
+#include "../Animation/RigRuntime.h"
+#include "../Character/CharacterRuntime.h"
 #include "../ECS/Components.h"
+#include "../ECS/TransformUtils.h"
+#include "../Input/InputSystem.h"
+#include "../Physics/PhysicsWorld.h"
 #include "log/log.h"
 #include <sol/sol.hpp>
 #include <algorithm>
@@ -51,6 +57,7 @@ namespace Rune
 		sol::state State;
 		AssetRegistry* Assets = nullptr;
 		Scene* ScenePtr = nullptr;
+		PhysicsWorld* Physics = nullptr;
 		bool Initialized = false;
 		bool Playing = false;
 		float LastDeltaTime = 0.0f;
@@ -129,6 +136,512 @@ namespace Rune
 			});
 			rune.set_function("getTime", [self]() { return self->ElapsedTime; });
 			rune.set_function("getDeltaTime", [self]() { return self->LastDeltaTime; });
+
+			// ---- Input actions ------------------------------------------------
+			rune.set_function("getAction", [self](const std::string& name, sol::optional<int> component) {
+				return InputSystemGet().ValueGet(name, component.value_or(0));
+			});
+			rune.set_function("getAxis2D", [self](const std::string& name) {
+				float x = 0.0f;
+				float y = 0.0f;
+				InputSystemGet().Value2DGet(name, x, y);
+				sol::table result = self->State.create_table();
+				result["x"] = x;
+				result["y"] = y;
+				return result;
+			});
+			rune.set_function("actionPressed", [](const std::string& name) {
+				return InputSystemGet().PressedGet(name);
+			});
+			rune.set_function("consumeTrigger", [](const std::string& name) {
+				return InputSystemGet().TriggerConsume(name);
+			});
+
+			// ---- Animation controller / rig ----------------------------------
+			auto animationGet = [self](EntityId entity) -> AnimationComponent* {
+				Registry* registry = self->RegistryGet();
+				return registry ? registry->TryGet<AnimationComponent>(entity) : nullptr;
+			};
+			rune.set_function("setAnimParameter", [animationGet](EntityId entity, const std::string& name, float value) {
+				AnimationComponent* animation = animationGet(entity);
+				return animation && AnimationParameterSet(*animation, name, value);
+			});
+			rune.set_function("setAnimTrigger", [animationGet](EntityId entity, const std::string& name) {
+				AnimationComponent* animation = animationGet(entity);
+				return animation && AnimationTriggerFire(*animation, name);
+			});
+			rune.set_function("setAnimState", [animationGet](EntityId entity, const std::string& state, sol::optional<float> duration) {
+				AnimationComponent* animation = animationGet(entity);
+				return animation && AnimationStateRequest(*animation, state, duration.value_or(-1.0f));
+			});
+			rune.set_function("consumeAnimEvent", [self, animationGet](EntityId entity) -> sol::object {
+				AnimationComponent* animation = animationGet(entity);
+				std::string eventName;
+				if (!animation || !AnimationEventConsume(*animation, eventName))
+					return sol::nil;
+				return sol::make_object(self->State, eventName);
+			});
+			rune.set_function("consumeAnimEventData", [self, animationGet](EntityId entity) -> sol::object {
+				AnimationComponent* animation = animationGet(entity);
+				std::string eventName;
+				std::string payload;
+				if (!animation || !AnimationEventConsumeData(*animation, eventName, payload))
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["event"] = eventName;
+				result["payload"] = payload;
+				return result;
+			});
+			rune.set_function("setControlTransform", [self](EntityId entity, int slot, const std::string& bone,
+				sol::optional<float> px, sol::optional<float> py, sol::optional<float> pz,
+				sol::optional<float> rx, sol::optional<float> ry, sol::optional<float> rz) {
+				if (!self->ScenePtr || !self->Assets)
+					return false;
+				return RigControlBoneLocalTransformSet(*self->ScenePtr, *self->Assets, entity, slot, bone,
+					glm::vec3(px.value_or(0.0f), py.value_or(0.0f), pz.value_or(0.0f)),
+					glm::vec3(rx.value_or(0.0f), ry.value_or(0.0f), rz.value_or(0.0f)),
+					glm::vec3(1.0f), px.has_value() || py.has_value() || pz.has_value(),
+					rx.has_value() || ry.has_value() || rz.has_value(), false);
+			});
+			rune.set_function("resetControl", [self](EntityId entity, int slot, const std::string& bone) {
+				return self->ScenePtr && self->Assets &&
+					RigControlBoneLocalTransformReset(*self->ScenePtr, *self->Assets, entity, slot, bone);
+			});
+			rune.set_function("getBonePosition", [self](EntityId entity, int slot, const std::string& bone) {
+				glm::mat4 world(1.0f);
+				const bool ok = self->ScenePtr && self->Assets &&
+					RigBoneWorldMatrixGetByName(*self->ScenePtr, *self->Assets, entity, slot, bone, world);
+				return ok ? self->VectorTableGet(glm::vec3(world[3])) : self->VectorTableGet(glm::vec3(0.0f));
+			});
+			rune.set_function("getBoneRotation", [self](EntityId entity, int slot, const std::string& bone) {
+				glm::mat4 world(1.0f);
+				const bool ok = self->ScenePtr && self->Assets &&
+					RigBoneWorldMatrixGetByName(*self->ScenePtr, *self->Assets, entity, slot, bone, world);
+				return ok ? self->VectorTableGet(TransformRotationDegreesGet(TransformDecomposeGet(world).Rotation))
+					: self->VectorTableGet(glm::vec3(0.0f));
+			});
+			rune.set_function("getSocketPosition", [self](EntityId entity, int slot, const std::string& socket) {
+				glm::mat4 world(1.0f);
+				const bool ok = self->ScenePtr && self->Assets &&
+					RigSocketWorldMatrixGet(*self->ScenePtr, *self->Assets, entity, slot, socket, world);
+				return ok ? self->VectorTableGet(glm::vec3(world[3])) : self->VectorTableGet(glm::vec3(0.0f));
+			});
+			rune.set_function("getSocketTransform", [self](EntityId entity, int slot, const std::string& socket) {
+				glm::mat4 world(1.0f);
+				const bool ok = self->ScenePtr && self->Assets &&
+					RigSocketWorldMatrixGet(*self->ScenePtr, *self->Assets, entity, slot, socket, world);
+				const TransformDecomposition decomposition = TransformDecomposeGet(world);
+				sol::table result = self->State.create_table();
+				result["position"] = self->VectorTableGet(decomposition.Position);
+				result["rotation"] = self->VectorTableGet(TransformRotationDegreesGet(decomposition.Rotation));
+				result["scale"] = self->VectorTableGet(decomposition.Scale);
+				result["valid"] = ok;
+				return result;
+			});
+			rune.set_function("attachToSocket", [self](EntityId entity, EntityId rigEntity, int slot,
+				const std::string& socket, sol::optional<float> ox, sol::optional<float> oy, sol::optional<float> oz,
+				sol::optional<float> rx, sol::optional<float> ry, sol::optional<float> rz) {
+				if (!self->ScenePtr)
+					return false;
+				SocketAttachmentComponent attachment;
+				attachment.Target = rigEntity;
+				attachment.SkeletonSlot = slot;
+				attachment.Socket = socket;
+				attachment.OffsetPosition = glm::vec3(ox.value_or(0.0f), oy.value_or(0.0f), oz.value_or(0.0f));
+				attachment.OffsetRotation = glm::vec3(rx.value_or(0.0f), ry.value_or(0.0f), rz.value_or(0.0f));
+				Registry& registry = self->ScenePtr->RegistryGet();
+				if (!registry.Alive(entity))
+					return false;
+				if (auto* existing = registry.TryGet<SocketAttachmentComponent>(entity))
+					*existing = attachment;
+				else
+					registry.Emplace<SocketAttachmentComponent>(entity, attachment);
+				return true;
+			});
+
+			// ---- Physics ------------------------------------------------------
+			rune.set_function("setSolver", [self](EntityId entity, const std::string& name,
+				sol::optional<int> enabled, sol::optional<float> strength) {
+				if (!self->ScenePtr)
+					return false;
+				const bool result = RigPhysicsSolverConfigure(*self->ScenePtr, entity, name,
+					enabled.value_or(-1), strength.value_or(-1.0f));
+				if (result && self->Physics)
+					self->Physics->Rebuild(*self->ScenePtr);
+				return result;
+			});
+			rune.set_function("applyImpulse", [self](EntityId entity, int slot, sol::optional<std::string> bone,
+				float x, float y, float z) {
+				if (!self->Physics || !self->ScenePtr)
+					return false;
+				int boneIndex = -1;
+				if (bone.has_value() && !bone->empty() && self->Assets)
+					RigBoneIndexFindByEntity(*self->ScenePtr, *self->Assets, entity, slot, *bone, boneIndex);
+				return self->Physics->ImpulseApply(*self->ScenePtr, entity, slot, boneIndex, glm::vec3(x, y, z));
+			});
+			rune.set_function("getContactCount", [self]() -> int {
+				return self->Physics ? static_cast<int>(self->Physics->ContactsGet().size()) : 0;
+			});
+			rune.set_function("getContact", [self](int index) -> sol::object {
+				if (!self->Physics)
+					return sol::nil;
+				const auto& contacts = self->Physics->ContactsGet();
+				if (index < 0 || index >= static_cast<int>(contacts.size()))
+					return sol::nil;
+				const PhysicsContactEvent& event = contacts[static_cast<std::size_t>(index)];
+				sol::table result = self->State.create_table();
+				result["entityA"] = event.EntityA;
+				result["entityB"] = event.EntityB;
+				result["slotA"] = event.SkeletonSlotA;
+				result["boneA"] = event.BoneA;
+				result["slotB"] = event.SkeletonSlotB;
+				result["boneB"] = event.BoneB;
+				result["point"] = self->VectorTableGet(event.Point);
+				result["normal"] = self->VectorTableGet(event.Normal);
+				result["impulse"] = event.Impulse;
+				result["sensor"] = event.Sensor;
+				return result;
+			});
+			rune.set_function("moveCharacter", [self](EntityId entity, float x, float y, float z, float dt) {
+				return self->Physics && self->ScenePtr &&
+					self->Physics->CharacterMove(*self->ScenePtr, entity, glm::vec3(x, y, z), dt);
+			});
+			rune.set_function("raycast", [self](float ox, float oy, float oz, float dx, float dy, float dz,
+				float maxDistance, sol::optional<EntityId> ignoreEntity) -> sol::object {
+				if (!self->Physics)
+					return sol::nil;
+				PhysicsWorld::RaycastHit hit;
+				const bool ok = self->Physics->Raycast(glm::vec3(ox, oy, oz), glm::vec3(dx, dy, dz), maxDistance,
+					hit, ignoreEntity.value_or(InvalidEntityId));
+				if (!ok)
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["hit"] = true;
+				result["entity"] = hit.Entity;
+				result["slot"] = hit.SkeletonSlot;
+				result["bone"] = hit.BoneIndex;
+				result["point"] = self->VectorTableGet(hit.Point);
+				result["normal"] = self->VectorTableGet(hit.Normal);
+				result["distance"] = hit.Distance;
+				return result;
+			});
+			rune.set_function("placeFootIK", [self](EntityId entity, int slot, const std::string& footBone,
+				const std::string& controlBone, sol::optional<float> maxDistance, sol::optional<float> groundOffset) {
+				return self->Physics && self->ScenePtr && self->Assets &&
+					RigFootPlacementSolve(*self->ScenePtr, *self->Assets, *self->Physics, entity, slot,
+						footBone, controlBone, maxDistance.value_or(2.0f), groundOffset.value_or(0.0f));
+			});
+			rune.set_function("sphereCast", [self](float ox, float oy, float oz, float radius,
+				float dx, float dy, float dz, float maxDistance, sol::optional<EntityId> ignoreEntity) -> sol::object {
+				if (!self->Physics)
+					return sol::nil;
+				PhysicsWorld::RaycastHit hit;
+				if (!self->Physics->SphereCast(glm::vec3(ox, oy, oz), radius,
+					glm::vec3(dx, dy, dz), maxDistance, hit, ignoreEntity.value_or(InvalidEntityId)))
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["entity"] = hit.Entity;
+				result["point"] = self->VectorTableGet(hit.Point);
+				result["normal"] = self->VectorTableGet(hit.Normal);
+				result["distance"] = hit.Distance;
+				return result;
+			});
+			rune.set_function("capsuleCast", [self](float ox, float oy, float oz, float radius, float height,
+				float dx, float dy, float dz, float maxDistance, sol::optional<EntityId> ignoreEntity) -> sol::object {
+				if (!self->Physics)
+					return sol::nil;
+				PhysicsWorld::RaycastHit hit;
+				if (!self->Physics->CapsuleCast(glm::vec3(ox, oy, oz), radius, height,
+					glm::vec3(dx, dy, dz), maxDistance, hit, ignoreEntity.value_or(InvalidEntityId)))
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["entity"] = hit.Entity;
+				result["point"] = self->VectorTableGet(hit.Point);
+				result["normal"] = self->VectorTableGet(hit.Normal);
+				result["distance"] = hit.Distance;
+				return result;
+			});
+			rune.set_function("overlapSphere", [self](float ox, float oy, float oz, float radius,
+				sol::optional<EntityId> ignoreEntity) -> sol::table {
+				sol::table result = self->State.create_table();
+				std::vector<EntityId> entities;
+				if (self->Physics)
+					self->Physics->OverlapSphere(glm::vec3(ox, oy, oz), radius, entities,
+						ignoreEntity.value_or(InvalidEntityId));
+				for (std::size_t i = 0; i < entities.size(); ++i)
+					result[i + 1] = entities[i];
+				return result;
+			});
+
+			// ---- Character controller ---------------------------------------
+			rune.set_function("setCharacterInput", [self](EntityId entity, float moveX, float moveY,
+				sol::optional<bool> jump) {
+				return self->ScenePtr && CharacterInputSet(*self->ScenePtr, entity, moveX, moveY,
+					jump.value_or(false));
+			});
+			rune.set_function("jumpCharacter", [self](EntityId entity) {
+				return self->ScenePtr && CharacterJumpRequest(*self->ScenePtr, entity);
+			});
+			rune.set_function("teleportCharacter", [self](EntityId entity, float x, float y, float z) {
+				return self->ScenePtr && self->Physics &&
+					CharacterTeleport(*self->ScenePtr, *self->Physics, entity, glm::vec3(x, y, z));
+			});
+			rune.set_function("emitAnimEvent", [self](EntityId entity, const std::string& name,
+				sol::optional<std::string> payload) {
+				if (!self->ScenePtr)
+					return false;
+				auto* animation = self->ScenePtr->RegistryGet().TryGet<AnimationComponent>(entity);
+				return animation && AnimationEventEmit(*animation, name, payload.value_or(""));
+			});
+			rune.set_function("consumeAnimEventRecord", [self](EntityId entity) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				auto* animation = self->ScenePtr->RegistryGet().TryGet<AnimationComponent>(entity);
+				if (!animation)
+					return sol::nil;
+				AnimationEventRecord record;
+				if (!AnimationEventConsumeRecord(*animation, record))
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["event"] = record.Name;
+				result["payload"] = record.Payload;
+				result["payloadType"] = static_cast<int>(record.PayloadType);
+				result["priority"] = record.Priority;
+				result["source"] = static_cast<int>(record.Source);
+				result["sourceLabel"] = record.SourceLabel;
+				return result;
+			});
+			rune.set_function("getAnimEventTrace", [self](EntityId entity, sol::optional<int> limit) -> sol::table {
+				sol::table result = self->State.create_table();
+				if (!self->ScenePtr)
+					return result;
+				const auto* animation = self->ScenePtr->RegistryGet().TryGet<AnimationComponent>(entity);
+				if (!animation)
+					return result;
+				const int maxEntries = limit.value_or(16);
+				const int total = static_cast<int>(animation->EventTrace.size());
+				const int count = (std::min)((std::max)(0, maxEntries), total);
+				for (int index = 0; index < count; ++index)
+				{
+					const AnimationEventRecord& record =
+						animation->EventTrace[static_cast<std::size_t>(total - 1 - index)];
+					sol::table entry = self->State.create_table();
+					entry["event"] = record.Name;
+					entry["payload"] = record.Payload;
+					entry["payloadType"] = static_cast<int>(record.PayloadType);
+					entry["priority"] = record.Priority;
+					entry["sequence"] = record.Sequence;
+					entry["source"] = static_cast<int>(record.Source);
+					entry["sourceLabel"] = record.SourceLabel;
+					entry["consumed"] = record.Consumed;
+					result[index + 1] = entry;
+				}
+				return result;
+			});
+			rune.set_function("getAnimEventIssues", [self](EntityId entity) -> sol::table {
+				sol::table result = self->State.create_table();
+				if (!self->ScenePtr)
+					return result;
+				const auto* animation = self->ScenePtr->RegistryGet().TryGet<AnimationComponent>(entity);
+				if (!animation)
+					return result;
+				std::vector<std::string> issues;
+				AnimationEventGraphValidate(*animation, issues);
+				for (std::size_t index = 0; index < issues.size(); ++index)
+					result[index + 1] = issues[index];
+				return result;
+			});
+			rune.set_function("getFootIkCount", [self](EntityId entity) {
+				return self->ScenePtr ? CharacterFootIkCount(*self->ScenePtr, entity) : 0;
+			});
+			rune.set_function("getFootIk", [self](EntityId entity, int index) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				const CharacterFootIkConfig* foot = CharacterFootIkConfigGet(*self->ScenePtr, entity, index);
+				if (!foot)
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["name"] = foot->Name;
+				result["enabled"] = foot->Enabled;
+				result["footBone"] = foot->FootBone;
+				result["controlBone"] = foot->ControlBone;
+				result["chainRootBone"] = foot->ChainRootBone;
+				result["raycastDistance"] = foot->RaycastDistance;
+				result["groundOffset"] = foot->GroundOffset;
+				result["weight"] = foot->Weight;
+				result["alignToGround"] = foot->AlignToGround;
+				return result;
+			});
+			rune.set_function("setFootIk", [self](EntityId entity, int index, sol::table values) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				CharacterFootIkConfig config;
+				const CharacterFootIkConfig* existing = CharacterFootIkConfigGet(*self->ScenePtr, entity, index);
+				if (existing)
+					config = *existing;
+				else if (index == CharacterFootIkCount(*self->ScenePtr, entity))
+					config.Name = "Foot " + std::to_string(index + 1);
+				else
+					return sol::nil;
+				if (sol::optional<std::string> value = values["name"]; value)
+					config.Name = *value;
+				if (sol::optional<bool> value = values["enabled"]; value)
+					config.Enabled = *value;
+				if (sol::optional<std::string> value = values["footBone"]; value)
+					config.FootBone = *value;
+				if (sol::optional<std::string> value = values["controlBone"]; value)
+					config.ControlBone = *value;
+				if (sol::optional<std::string> value = values["chainRootBone"]; value)
+					config.ChainRootBone = *value;
+				if (sol::optional<float> value = values["raycastDistance"]; value)
+					config.RaycastDistance = *value;
+				if (sol::optional<float> value = values["groundOffset"]; value)
+					config.GroundOffset = *value;
+				if (sol::optional<float> value = values["weight"]; value)
+					config.Weight = *value;
+				if (sol::optional<bool> value = values["alignToGround"]; value)
+					config.AlignToGround = *value;
+				const int stored = CharacterFootIkConfigSet(*self->ScenePtr, entity, index, config);
+				return stored >= 0 ? sol::make_object(self->State, stored) : sol::nil;
+			});
+			rune.set_function("removeFootIk", [self](EntityId entity, int index) {
+				return self->ScenePtr && CharacterFootIkRemove(*self->ScenePtr, entity, index);
+			});
+			rune.set_function("getFootIkState", [self](EntityId entity, int index) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				CharacterFootIkState state;
+				if (!CharacterFootIkStateGet(*self->ScenePtr, entity, index, state))
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["grounded"] = state.Grounded;
+				result["applied"] = state.Applied;
+				result["weight"] = state.Weight;
+				result["groundPoint"] = self->VectorTableGet(state.GroundPoint);
+				result["groundNormal"] = self->VectorTableGet(state.GroundNormal);
+				return result;
+			});
+			rune.set_function("getCharacterState", [self](EntityId entity) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				const auto* character = self->ScenePtr->RegistryGet().TryGet<CharacterControllerComponent>(entity);
+				if (!character)
+					return sol::nil;
+				sol::table result = self->State.create_table();
+				result["grounded"] = character->Grounded;
+				result["steep"] = character->OnSteepSlope;
+				result["wall"] = character->WallHit;
+				result["crouching"] = character->Crouching;
+				result["jumping"] = character->Jumping;
+				result["jumpCount"] = character->JumpCount;
+				result["velocity"] = self->VectorTableGet(character->Velocity);
+				result["groundNormal"] = self->VectorTableGet(character->GroundNormal);
+				result["groundVelocity"] = self->VectorTableGet(character->GroundVelocity);
+				result["groundAngularVelocity"] = self->VectorTableGet(character->GroundAngularVelocity);
+				result["groundFriction"] = character->GroundFriction;
+				result["surface"] = character->GroundSurface;
+				result["groundEntity"] = character->GroundEntity;
+				result["lastInteractEntity"] = character->LastInteractEntity;
+				result["movementMode"] = static_cast<int>(character->MovementMode);
+				result["sliding"] = character->Sliding;
+				result["crouchBlocked"] = character->CrouchBlocked;
+				result["dropThrough"] = character->DropThroughTimer;
+				result["footIkCount"] = static_cast<int>(character->FootIkEntries.size());
+				return result;
+			});
+			rune.set_function("setCharacterMovementMode", [self](EntityId entity, int mode) {
+				return self->ScenePtr && CharacterMovementModeSet(*self->ScenePtr, entity,
+					static_cast<CharacterMovementMode>(glm::clamp(mode, 0, 4)));
+			});
+			rune.set_function("dropThroughCharacter", [self](EntityId entity) {
+				return self->ScenePtr && CharacterDropThroughRequest(*self->ScenePtr, entity);
+			});
+			rune.set_function("addCharacterVelocity", [self](EntityId entity, float x, float y, float z) {
+				return self->ScenePtr && CharacterExternalVelocityAdd(*self->ScenePtr, entity,
+					glm::vec3(x, y, z));
+			});
+			rune.set_function("shakeCharacterCamera", [self](EntityId entity, float amplitude, float duration) {
+				if (!self->ScenePtr)
+					return false;
+				CharacterCameraShakeAdd(*self->ScenePtr, entity, amplitude, duration);
+				return true;
+			});
+			rune.set_function("hitReactionCharacter", [self](EntityId entity, float ix, float iy, float iz,
+				sol::optional<std::string> solverName) {
+				return self->ScenePtr && self->Physics &&
+					CharacterHitReactionApply(*self->ScenePtr, *self->Physics, entity,
+						glm::vec3(ix, iy, iz), solverName.value_or(""));
+			});
+			rune.set_function("getUpCharacter", [self](EntityId entity, sol::optional<std::string> solverName) {
+				return self->ScenePtr && CharacterGetUp(*self->ScenePtr, entity, solverName.value_or(""));
+			});
+			rune.set_function("saveCharacterPreset", [self](EntityId entity, const std::string& path) {
+				if (!self->ScenePtr)
+					return false;
+				CharacterPresetConfig preset;
+				return CharacterPresetCapture(*self->ScenePtr, entity, preset) &&
+					CharacterPresetSaveFile(path, preset);
+			});
+			rune.set_function("loadCharacterPreset", [self](EntityId entity, const std::string& path) {
+				if (!self->ScenePtr)
+					return false;
+				CharacterPresetConfig preset;
+				return CharacterPresetLoadFile(path, preset) &&
+					CharacterPresetApply(*self->ScenePtr, entity, preset);
+			});
+			rune.set_function("consumeCharacterEvent", [self](EntityId entity) -> sol::object {
+				if (!self->ScenePtr)
+					return sol::nil;
+				std::string eventName;
+				if (!CharacterEventConsume(*self->ScenePtr, entity, eventName))
+					return sol::nil;
+				return sol::make_object(self->State, eventName);
+			});
+			rune.set_function("setCharacterUseInput", [self](EntityId entity, bool enabled) {
+				if (!self->ScenePtr)
+					return false;
+				auto* character = self->ScenePtr->RegistryGet().TryGet<CharacterControllerComponent>(entity);
+				if (!character)
+					return false;
+				character->UseInput = enabled;
+				return true;
+			});
+			rune.set_function("setupCharacter", [self](EntityId entity, sol::optional<int> preset) {
+				if (!self->ScenePtr || !self->Assets)
+					return false;
+				const auto selected = static_cast<CharacterPreset>(glm::clamp(preset.value_or(0), 0, 2));
+				std::string report;
+				const bool ok = CharacterSetupEntity(*self->ScenePtr, *self->Assets, entity, report, selected);
+				if (ok && self->Physics)
+					self->Physics->Rebuild(*self->ScenePtr);
+				if (!report.empty())
+					RUNE_INFO("[Lua] Character setup: {}", report);
+				return ok;
+			});
+
+			// ---- Input contexts / rebinding ---------------------------------
+			rune.set_function("setInputContext", [](const std::string& name, bool enabled) {
+				return InputSystemGet().ContextSetEnabled(name, enabled);
+			});
+			rune.set_function("isInputContextEnabled", [](const std::string& name) {
+				return InputSystemGet().ContextEnabledGet(name);
+			});
+			rune.set_function("setActionEnabled", [](const std::string& name, bool enabled) {
+				return InputSystemGet().ActionEnabledSet(name, enabled);
+			});
+			rune.set_function("rebindAction", [](const std::string& name, int bindingIndex, int sourceType,
+				int code, sol::optional<int> component) {
+				const int clampedType = glm::clamp(sourceType, 0,
+					static_cast<int>(InputSourceType::MouseAxis));
+				return InputSystemGet().ActionRebind(name, bindingIndex,
+					static_cast<InputSourceType>(clampedType), code, component.value_or(0));
+			});
+			rune.set_function("setInputDeviceProfile", [](const std::string& profile) {
+				return InputSystemGet().DeviceProfileSet(profile);
+			});
+			rune.set_function("getBindingConflict", [](const std::string& name, int bindingIndex) {
+				return InputSystemGet().BindingConflictActionGet(name, bindingIndex);
+			});
 		}
 
 		// ---- Compilation ----------------------------------------------------
@@ -477,6 +990,12 @@ namespace Rune
 	bool LuaScriptRuntime::IsPlaying() const
 	{
 		return m_Impl && m_Impl->Playing;
+	}
+
+	void LuaScriptRuntime::SetPhysicsWorld(PhysicsWorld* physics)
+	{
+		if (m_Impl)
+			m_Impl->Physics = physics;
 	}
 
 	void LuaScriptRuntime::ReloadAll()

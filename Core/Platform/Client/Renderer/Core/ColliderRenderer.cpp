@@ -4,14 +4,21 @@
 #include "ECS/Components.h"
 #include "ECS/Resource/Scene.h"
 #include "Assets/AssetRegistry.h"
+#include "Animation/AnimationSampler.h"
 #include "Application-Client.h"
 #include "Physics/PhysicsColliderUtils.h"
+#include "Physics/PhysicsSolverUtils.h"
+#include "ECS/TransformUtils.h"
 #include "log/log.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+
+#include <Jolt/Jolt.h>
+JPH_SUPPRESS_WARNINGS
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 
 namespace Rune
 {
@@ -343,9 +350,326 @@ namespace Rune
 		const Registry& registry = scene.RegistryGet();
 		const AssetRegistry& assets = Application::Get().AssetRegistryGet();
 		ColliderPoseCache poseCache;
+		const bool selectionOnly = settings.SelectionOnly;
+		const bool hasSelection = selectionOnly &&
+			settings.SelectedEntity != InvalidEntityId &&
+			settings.SelectedBone >= 0;
+		const auto referencesSelectedBone = [&](const PhysicsBodyRef& ref) {
+			return ref.IsBone() &&
+				ref.Entity == settings.SelectedEntity &&
+				ref.SkeletonSlot == settings.SelectedSkeletonSlot &&
+				ref.BoneIndex == settings.SelectedBone;
+		};
+
+		auto appendWorld = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec4& color) {
+			m_Vertices.push_back({ a, color });
+			m_Vertices.push_back({ b, color });
+		};
+		auto emitCross = [&](const glm::vec3& point, float size, const glm::vec4& color) {
+			appendWorld(point - glm::vec3(size, 0.0f, 0.0f), point + glm::vec3(size, 0.0f, 0.0f), color);
+			appendWorld(point - glm::vec3(0.0f, size, 0.0f), point + glm::vec3(0.0f, size, 0.0f), color);
+			appendWorld(point - glm::vec3(0.0f, 0.0f, size), point + glm::vec3(0.0f, 0.0f, size), color);
+		};
+
+		if (settings.Bones)
+		{
+			const glm::vec4 jointColor{ 0.72f, 0.80f, 0.90f, 1.0f };
+			const glm::vec4 controlColor{ 0.20f, 0.90f, 1.0f, 1.0f };
+			const glm::vec4 selectedColor{ 1.0f, 0.86f, 0.25f, 1.0f };
+			const glm::vec4 ikColor{ 1.0f, 0.35f, 0.75f, 1.0f };
+			const glm::vec4 railColor{ 1.0f, 0.75f, 0.25f, 1.0f };
+			const glm::vec4 springColor{ 0.35f, 1.0f, 0.45f, 1.0f };
+			const glm::vec4 socketColor{ 0.30f, 1.0f, 0.55f, 1.0f };
+			const glm::vec4 rigConstraintColor{ 0.35f, 0.75f, 1.0f, 1.0f };
+			registry.EachEntity([&](EntityId entity) {
+				if (selectionOnly && entity != settings.SelectedEntity)
+					return;
+				const auto* meshComponent = registry.TryGet<MeshComponent>(entity);
+				const ModelAsset* model = meshComponent ? assets.ModelTryGet(meshComponent->Model) : nullptr;
+				if (!model)
+					return;
+				const glm::mat4 entityWorld = EntityWorldTransformGet(scene, entity);
+				for (int slot = 0; slot < static_cast<int>(model->skeletonIds.size()); ++slot)
+				{
+					if (selectionOnly && settings.SelectedSkeletonSlot >= 0 && slot != settings.SelectedSkeletonSlot)
+						continue;
+					const AssetId skeletonId = model->skeletonIds[static_cast<std::size_t>(slot)];
+					const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+					if (!skeleton)
+						continue;
+					glm::mat4 meshLocal(1.0f);
+					for (const ModelMesh& modelMesh : model->meshes)
+					{
+						if (modelMesh.Skeleton == skeletonId)
+						{
+							meshLocal = modelMesh.LocalTransform;
+							break;
+						}
+					}
+					const auto& jointWorlds = poseCache.JointWorldMatricesGet(scene, assets, entity, slot);
+					const int jointCount = static_cast<int>((std::min)(skeleton->joints.size(), jointWorlds.size()));
+					const glm::mat4 baseWorld = entityWorld * meshLocal;
+					auto jointPosition = [&](int jointIndex) {
+						return glm::vec3(baseWorld * jointWorlds[static_cast<std::size_t>(jointIndex)] *
+							glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+					};
+					std::vector<glm::vec4> jointColors(static_cast<std::size_t>(jointCount), jointColor);
+					if (const auto* body = registry.TryGet<RigidBodyComponent>(entity))
+					{
+						for (const PhysicsSolver& solver : body->Solvers)
+						{
+							if (!solver.Enabled || solver.SkeletonSlot != slot)
+								continue;
+							std::vector<int> solverBones;
+							PhysicsSolverBoneIndicesGet(*skeleton, solver, slot, solverBones);
+							for (const int boneIndex : solverBones)
+							{
+								if (boneIndex >= 0 && boneIndex < jointCount)
+								{
+									jointColors[static_cast<std::size_t>(boneIndex)] =
+										solver.Type == PhysicsSolverType::PhysicalAnimation ? springColor : railColor;
+								}
+							}
+						}
+					}
+					for (int jointIndex = 0; jointIndex < jointCount; ++jointIndex)
+					{
+						const SkeletonJoint& joint = skeleton->joints[static_cast<std::size_t>(jointIndex)];
+						const bool selected = selectionOnly &&
+							entity == settings.SelectedEntity &&
+							slot == settings.SelectedSkeletonSlot &&
+							jointIndex == settings.SelectedBone;
+						glm::vec4 color = joint.control ? controlColor : jointColors[static_cast<std::size_t>(jointIndex)];
+						if (!settings.SolverBones)
+							color = joint.control ? controlColor : jointColor;
+						if (selected)
+							color = selectedColor;
+						const glm::vec3 position = jointPosition(jointIndex);
+						if (joint.parent >= 0 && joint.parent < jointCount)
+							appendWorld(jointPosition(joint.parent), position, color);
+						emitCross(position, selected ? 0.045f : (joint.control ? 0.028f : 0.014f), color);
+						if (joint.control && settings.ControlShapes && joint.controlShape != SkeletonControlShape::None)
+						{
+							const glm::mat4 controlWorld = baseWorld * jointWorlds[static_cast<std::size_t>(jointIndex)];
+							const TransformDecomposition controlDecomp = TransformDecomposeGet(controlWorld);
+							const glm::mat4 controlFrame = glm::translate(glm::mat4(1.0f), controlDecomp.Position) *
+								glm::mat4_cast(controlDecomp.Rotation);
+							const float shapeSize = (std::max)(0.01f, joint.controlSize);
+							const glm::vec4 shapeColor = selected
+								? glm::vec4(joint.controlColor, 1.0f)
+								: glm::vec4(joint.controlColor * 0.85f, 1.0f);
+							auto localEmit = [&](const glm::vec3& a, const glm::vec3& b) {
+								appendWorld(glm::vec3(controlFrame * glm::vec4(a, 1.0f)),
+									glm::vec3(controlFrame * glm::vec4(b, 1.0f)), shapeColor);
+							};
+							switch (joint.controlShape)
+							{
+							case SkeletonControlShape::Circle:
+								EmitCircle(localEmit, shapeSize, 0, 0.0f, 20);
+								EmitCircle(localEmit, shapeSize, 1, 0.0f, 20);
+								EmitCircle(localEmit, shapeSize, 2, 0.0f, 20);
+								break;
+							case SkeletonControlShape::Square:
+								EmitBox(localEmit, glm::vec3(shapeSize * 0.75f));
+								break;
+							case SkeletonControlShape::Diamond:
+							{
+								const glm::vec3 a(shapeSize, 0.0f, 0.0f);
+								const glm::vec3 b(0.0f, shapeSize, 0.0f);
+								const glm::vec3 c(0.0f, 0.0f, shapeSize);
+								for (int axis = 0; axis < 3; ++axis)
+								{
+									const glm::vec3 p0 = axis == 0 ? b : a;
+									const glm::vec3 p1 = axis == 2 ? b : c;
+									localEmit(p0, p1);
+									localEmit(p1, -p0);
+									localEmit(-p0, -p1);
+									localEmit(-p1, p0);
+								}
+								break;
+							}
+							case SkeletonControlShape::Cross:
+								localEmit(glm::vec3(-shapeSize, 0.0f, 0.0f), glm::vec3(shapeSize, 0.0f, 0.0f));
+								localEmit(glm::vec3(0.0f, -shapeSize, 0.0f), glm::vec3(0.0f, shapeSize, 0.0f));
+								localEmit(glm::vec3(0.0f, 0.0f, -shapeSize), glm::vec3(0.0f, 0.0f, shapeSize));
+								break;
+							case SkeletonControlShape::None:
+							default:
+								break;
+							}
+						}
+					}
+
+					if (settings.IkLinks)
+					{
+						for (const SkeletonIkSolver& solver : skeleton->ikSolvers)
+						{
+							if (!solver.enabled || solver.endBone < 0 || solver.endBone >= jointCount ||
+								solver.targetBone < 0 || solver.targetBone >= jointCount)
+							{
+								continue;
+							}
+							bool chainContainsSelected = solver.endBone == settings.SelectedBone ||
+								solver.targetBone == settings.SelectedBone || solver.poleBone == settings.SelectedBone;
+							std::vector<int> chain;
+							const int chainLimit = solver.chainRootBone >= 0
+								? jointCount : glm::clamp(solver.chainLength, 1, 8);
+							int current = skeleton->joints[static_cast<std::size_t>(solver.endBone)].parent;
+							int guard = 0;
+							while (current >= 0 && current < jointCount &&
+								static_cast<int>(chain.size()) < (std::max)(1, chainLimit) && guard++ <= jointCount)
+							{
+								chain.push_back(current);
+								if (current == settings.SelectedBone)
+									chainContainsSelected = true;
+								if (current == solver.chainRootBone)
+									break;
+								current = skeleton->joints[static_cast<std::size_t>(current)].parent;
+							}
+							if (selectionOnly && settings.SelectedBone >= 0 && !chainContainsSelected)
+								continue;
+							const glm::vec3 endPosition = jointPosition(solver.endBone);
+							const glm::vec3 targetPosition = jointPosition(solver.targetBone);
+							appendWorld(endPosition, targetPosition, ikColor);
+							emitCross(targetPosition, 0.024f, ikColor);
+							for (const int jointIndex : chain)
+							{
+								if (jointIndex >= 0 && jointIndex < jointCount)
+									emitCross(jointPosition(jointIndex), 0.018f, ikColor);
+							}
+							if (solver.poleBone >= 0 && solver.poleBone < jointCount)
+							{
+								const glm::vec3 polePosition = jointPosition(solver.poleBone);
+								emitCross(polePosition, 0.024f, ikColor);
+								if (!chain.empty())
+									appendWorld(polePosition, jointPosition(chain.front()), ikColor);
+							}
+						}
+					}
+
+					if (settings.RigConstraints)
+					{
+						for (const SkeletonRigConstraint& constraint : skeleton->rigConstraints)
+						{
+							if (!constraint.enabled || constraint.targetBone < 0 || constraint.targetBone >= jointCount ||
+								constraint.sourceBone < 0 || constraint.sourceBone >= jointCount)
+							{
+								continue;
+							}
+							if (selectionOnly && settings.SelectedBone >= 0 &&
+								constraint.targetBone != settings.SelectedBone &&
+								constraint.sourceBone != settings.SelectedBone)
+							{
+								continue;
+							}
+							appendWorld(jointPosition(constraint.sourceBone), jointPosition(constraint.targetBone),
+								rigConstraintColor);
+						}
+					}
+
+					if (settings.Sockets)
+					{
+						for (const SkeletonSocket& socket : skeleton->sockets)
+						{
+							if (socket.boneIndex < 0 || socket.boneIndex >= jointCount)
+								continue;
+							if (selectionOnly && settings.SelectedBone >= 0 && socket.boneIndex != settings.SelectedBone)
+								continue;
+							const glm::mat4 socketWorld = baseWorld *
+								jointWorlds[static_cast<std::size_t>(socket.boneIndex)] * socket.localTransform;
+							const glm::vec3 position(socketWorld[3]);
+							emitCross(position, 0.03f, socketColor);
+							appendWorld(position, position + glm::vec3(socketWorld * glm::vec4(0.0f, 0.08f, 0.0f, 0.0f)), socketColor);
+							appendWorld(position, position + glm::vec3(socketWorld * glm::vec4(0.08f, 0.0f, 0.0f, 0.0f)), socketColor);
+						}
+					}
+				}
+			});
+		}
+
+		if (settings.CharacterControllers)
+		{
+			registry.EachEntity([&](EntityId entity) {
+				if (selectionOnly && entity != settings.SelectedEntity)
+					return;
+				const auto* character = registry.TryGet<CharacterControllerComponent>(entity);
+				if (!character || !character->Enabled)
+					return;
+				const glm::mat4 entityWorld = EntityWorldTransformGet(scene, entity);
+				const float radius = (std::max)(0.02f, character->Radius);
+				const float height = (std::max)(radius * 2.0f + 0.02f,
+					character->Crouching ? character->CrouchHeight : character->Height);
+				const float halfHeight = height * 0.5f;
+				const float halfCylinder = (std::max)(0.01f, halfHeight - radius);
+				const glm::mat4 capsuleFrame = entityWorld *
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, halfHeight + character->CenterOffset, 0.0f));
+				const glm::vec4 capsuleColor = character->Grounded
+					? glm::vec4{ 0.2f, 0.95f, 1.0f, 1.0f }
+					: character->WallHit ? glm::vec4{ 1.0f, 0.55f, 0.2f, 1.0f }
+					: glm::vec4{ 1.0f, 0.85f, 0.25f, 1.0f };
+				auto appendCapsule = [&](const glm::vec3& a, const glm::vec3& b) {
+					appendWorld(glm::vec3(capsuleFrame * glm::vec4(a, 1.0f)),
+						glm::vec3(capsuleFrame * glm::vec4(b, 1.0f)), capsuleColor);
+				};
+				EmitCapsule(appendCapsule, radius, halfCylinder);
+				const glm::vec3 feet(entityWorld[3]);
+				emitCross(feet, 0.06f, capsuleColor);
+				if (settings.CharacterDebug)
+				{
+					const glm::vec3 groundNormal = glm::length(character->GroundNormal) > 0.001f
+						? glm::normalize(character->GroundNormal) : glm::vec3(0.0f, 1.0f, 0.0f);
+					appendWorld(feet, feet + groundNormal * 0.45f, glm::vec4{ 0.3f, 1.0f, 0.45f, 1.0f });
+					const glm::vec3 velocityOrigin = feet + glm::vec3(0.0f, 0.9f, 0.0f);
+					const float speed = glm::length(character->Velocity);
+					if (speed > 0.02f)
+						appendWorld(velocityOrigin, velocityOrigin + character->Velocity * 0.18f,
+							glm::vec4{ 1.0f, 0.35f, 0.3f, 1.0f });
+					const auto* mesh = registry.TryGet<MeshComponent>(entity);
+					const ModelAsset* model = mesh ? assets.ModelTryGet(mesh->Model) : nullptr;
+					if (model && character->SkeletonSlot >= 0 &&
+						character->SkeletonSlot < static_cast<int>(model->skeletonIds.size()))
+					{
+						const AssetId skeletonId = model->skeletonIds[static_cast<std::size_t>(character->SkeletonSlot)];
+						const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+						if (skeleton)
+						{
+							glm::mat4 meshLocal(1.0f);
+							for (const ModelMesh& modelMesh : model->meshes)
+							{
+								if (modelMesh.Skeleton == skeletonId)
+								{
+									meshLocal = modelMesh.LocalTransform;
+									break;
+								}
+							}
+							const auto& jointWorlds = poseCache.JointWorldMatricesGet(
+								scene, assets, entity, character->SkeletonSlot);
+							const auto drawFootRay = [&](const CharacterFootIkConfig& foot) {
+								if (!foot.Enabled || foot.FootBone.empty())
+									return;
+								int boneIndex = -1;
+								if (!SkeletonBoneIndexFind(*skeleton, foot.FootBone, boneIndex) ||
+									boneIndex < 0 || boneIndex >= static_cast<int>(jointWorlds.size()))
+									return;
+								const glm::vec3 footWorld = glm::vec3(entityWorld * meshLocal *
+									jointWorlds[static_cast<std::size_t>(boneIndex)] * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+								const glm::vec3 rayEnd = footWorld - glm::vec3(0.0f, foot.RaycastDistance, 0.0f);
+								appendWorld(footWorld, rayEnd, glm::vec4{ 1.0f, 0.72f, 0.2f, 1.0f });
+								emitCross(footWorld, 0.035f, glm::vec4{ 1.0f, 0.72f, 0.2f, 1.0f });
+							};
+							for (const CharacterFootIkConfig& foot : character->FootIkEntries)
+								drawFootRay(foot);
+						}
+					}
+				}
+			});
+		}
+
 		if (settings.Colliders)
 		{
 			registry.EachEntity([&](EntityId entity) {
+				if (selectionOnly && entity != settings.SelectedEntity)
+					return;
 				const auto* body = registry.TryGet<RigidBodyComponent>(entity);
 				if (!body || !body->Enabled)
 					return;
@@ -357,10 +681,18 @@ namespace Rune
 						continue;
 					if (collider.Target == ColliderTarget::Bone && !settings.BoneColliders)
 						continue;
-					// Ragdoll mode skips the entity compound body; the skeleton
-					// colliders are the active simulation shapes.
-					if (body->Ragdoll && collider.Target == ColliderTarget::Entity)
+					if (selectionOnly &&
+						(collider.Target != ColliderTarget::Bone ||
+						 collider.SkeletonSlot != settings.SelectedSkeletonSlot ||
+						 collider.BoneIndex != settings.SelectedBone))
 						continue;
+					// Solver-driven rigs suppress the entity compound body unless a
+					// constraint explicitly references it; bone bodies are active.
+					if (collider.Target == ColliderTarget::Entity &&
+						PhysicsEntityBodySuppressed(scene, entity, *body))
+					{
+						continue;
+					}
 
 					const glm::mat4 colliderWorld = PhysicsColliderWorldTransformGet(scene, assets, entity, colliderIndex, &poseCache);
 					const glm::vec4 color = collider.Target == ColliderTarget::Bone
@@ -385,6 +717,63 @@ namespace Rune
 						EmitCapsule(appendLine, radius, halfCylinder);
 						break;
 					}
+					case ColliderType::ConvexHull:
+					{
+						bool drewHull = false;
+						if (collider.HullPoints.size() >= 4)
+						{
+							JPH::Array<JPH::Vec3> points;
+							points.reserve(collider.HullPoints.size());
+							for (const glm::vec3& point : collider.HullPoints)
+								points.push_back(JPH::Vec3(point.x, point.y, point.z));
+							JPH::ConvexHullShapeSettings settings(points, 0.02f);
+							JPH::Shape::ShapeResult hullResult = settings.Create();
+							if (hullResult.IsValid())
+							{
+								const JPH::ConvexHullShape* hull =
+									static_cast<const JPH::ConvexHullShape*>(hullResult.Get().GetPtr());
+								const JPH::Vec3 centerOfMass = hull->GetCenterOfMass();
+								for (JPH::uint face = 0; face < hull->GetNumFaces(); ++face)
+								{
+									JPH::uint vertexIndices[64]{};
+									const JPH::uint count = hull->GetFaceVertices(face, 64, vertexIndices);
+									const JPH::uint usable = (std::min)(count, JPH::uint{ 64 });
+									for (JPH::uint index = 0; index < usable; ++index)
+									{
+										const JPH::Vec3 a = hull->GetPoint(vertexIndices[index]) + centerOfMass;
+										const JPH::Vec3 b = hull->GetPoint(vertexIndices[(index + 1) % usable]) + centerOfMass;
+										appendLine(glm::vec3(a.GetX(), a.GetY(), a.GetZ()), glm::vec3(b.GetX(), b.GetY(), b.GetZ()));
+									}
+								}
+								drewHull = true;
+							}
+						}
+						if (!drewHull)
+						{
+							if (collider.HullPoints.size() >= 2)
+							{
+								glm::vec3 boundsMin = collider.HullPoints.front();
+								glm::vec3 boundsMax = collider.HullPoints.front();
+								for (const glm::vec3& point : collider.HullPoints)
+								{
+									boundsMin = glm::min(boundsMin, point);
+									boundsMax = glm::max(boundsMax, point);
+								}
+								const glm::vec3 center = (boundsMin + boundsMax) * 0.5f;
+								const glm::vec3 halfExtent = glm::max((boundsMax - boundsMin) * 0.5f, glm::vec3(0.005f));
+								const auto boxLine = [&](const glm::vec3& a, const glm::vec3& b) {
+									appendLine(center + a, center + b);
+								};
+								EmitBox(boxLine, halfExtent);
+							}
+							else
+							{
+								const glm::vec3 halfExtent = glm::max(collider.ShapeSize * 0.5f, glm::vec3(0.005f));
+								EmitBox(appendLine, halfExtent);
+							}
+						}
+						break;
+					}
 					case ColliderType::Box:
 					default:
 					{
@@ -396,23 +785,54 @@ namespace Rune
 				}
 			});
 		}
+		if (selectionOnly && hasSelection && !settings.Bones)
+		{
+			const auto* meshComponent = registry.TryGet<MeshComponent>(settings.SelectedEntity);
+			const ModelAsset* model = meshComponent ? assets.ModelTryGet(meshComponent->Model) : nullptr;
+			if (model && settings.SelectedSkeletonSlot >= 0 &&
+				settings.SelectedSkeletonSlot < static_cast<int>(model->skeletonIds.size()))
+			{
+				const AssetId skeletonId = model->skeletonIds[static_cast<std::size_t>(settings.SelectedSkeletonSlot)];
+				const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId);
+				if (skeleton && settings.SelectedBone < static_cast<int>(skeleton->joints.size()))
+				{
+					glm::mat4 meshLocal(1.0f);
+					for (const ModelMesh& modelMesh : model->meshes)
+					{
+						if (modelMesh.Skeleton == skeletonId)
+						{
+							meshLocal = modelMesh.LocalTransform;
+							break;
+						}
+					}
+					const auto& jointWorlds = poseCache.JointWorldMatricesGet(
+						scene, assets, settings.SelectedEntity, settings.SelectedSkeletonSlot);
+					if (settings.SelectedBone < static_cast<int>(jointWorlds.size()))
+					{
+						const glm::mat4 entityWorld = EntityWorldTransformGet(scene, settings.SelectedEntity);
+						auto jointPosition = [&](int jointIndex) {
+							return glm::vec3(entityWorld * meshLocal * jointWorlds[static_cast<std::size_t>(jointIndex)] * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+						};
+						const glm::vec3 selectedPosition = jointPosition(settings.SelectedBone);
+						const glm::vec4 boneColor{ 1.0f, 0.86f, 0.25f, 1.0f };
+						const int parent = skeleton->joints[static_cast<std::size_t>(settings.SelectedBone)].parent;
+						if (parent >= 0 && parent < static_cast<int>(jointWorlds.size()))
+							appendWorld(jointPosition(parent), selectedPosition, boneColor);
+						emitCross(selectedPosition, 0.05f, boneColor);
+					}
+				}
+			}
+		}
+
 		if (!settings.Constraints)
 			return;
 
 		// Draw physics constraints: anchor markers, connecting line and the
-		// hinge/slider axis. Anchors resolve through the same evaluated bone pose
-		// as the colliders, so they follow animated and ragdoll skeletons.
-		auto appendWorld = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec4& color) {
-			m_Vertices.push_back({ a, color });
-			m_Vertices.push_back({ b, color });
-		};
-		auto emitCross = [&](const glm::vec3& point, float size, const glm::vec4& color) {
-			appendWorld(point - glm::vec3(size, 0.0f, 0.0f), point + glm::vec3(size, 0.0f, 0.0f), color);
-			appendWorld(point - glm::vec3(0.0f, size, 0.0f), point + glm::vec3(0.0f, size, 0.0f), color);
-			appendWorld(point - glm::vec3(0.0f, 0.0f, size), point + glm::vec3(0.0f, 0.0f, size), color);
-		};
-
+		// hinge/slider axis. Bone endpoints resolve from the evaluated skeleton
+		// pose, so anchors follow animated and solver-driven bones directly.
 		registry.EachEntity([&](EntityId entity) {
+			if (selectionOnly && entity != settings.SelectedEntity)
+				return;
 			const auto* body = registry.TryGet<RigidBodyComponent>(entity);
 			if (!body || !body->Enabled)
 				return;
@@ -425,6 +845,13 @@ namespace Rune
 					!registry.Alive(constraint.BodyA.Entity) ||
 					!registry.Alive(constraint.BodyB.Entity))
 					continue;
+
+				if (selectionOnly &&
+					!referencesSelectedBone(constraint.BodyA) &&
+					!referencesSelectedBone(constraint.BodyB))
+				{
+					continue;
+				}
 
 				const glm::mat4 bodyA = PhysicsBodyWorldTransformGet(scene, assets, constraint.BodyA, &poseCache);
 				const glm::mat4 bodyB = PhysicsBodyWorldTransformGet(scene, assets, constraint.BodyB, &poseCache);

@@ -20,10 +20,12 @@ namespace Rune
 		void SetView(float yawDegrees, float pitchDegrees);
 		void ToggleOrthographic();
 		void FramePosition(const glm::vec3& position);
+		void FrameExtents(const glm::vec3& position, float radius);
 
 		bool OrthographicGet() const { return m_Orthographic; }
 		glm::vec3 PositionGet() const;
 		glm::vec3 TargetGet() const { return m_Target; }
+		float YawRadiansGet() const { return glm::radians(m_YawDegrees); }
 
 	private:
 		glm::vec3 ForwardGet() const;

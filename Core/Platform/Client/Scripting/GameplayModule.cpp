@@ -1,11 +1,20 @@
 #include "GameplayModule.h"
+#include "../Application-Client.h"
+#include "../Animation/AnimationSampler.h"
+#include "../Animation/RigRuntime.h"
+#include "../Character/CharacterRuntime.h"
+#include "../Assets/AssetRegistry.h"
 #include "../Assets/ProjectFile.h"
 #include "../ECS/Components.h"
+#include "../ECS/TransformUtils.h"
+#include "../Input/InputSystem.h"
+#include "../Physics/PhysicsWorld.h"
 #include "Platform/RunePlatform.h"
 #include "log/log.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <system_error>
 #include <thread>
@@ -62,6 +71,7 @@ namespace Rune
 		std::uint32_t TempCounter = 0;
 
 		Scene* ScenePtr = nullptr;
+		PhysicsWorld* Physics = nullptr;
 		bool Playing = false;
 		double Time = 0.0;
 		std::vector<ActiveBehavior> Active;
@@ -159,6 +169,585 @@ namespace Rune
 			return impl ? impl->Time : 0.0;
 		}
 
+		static float HostInputActionGet(const char* name, int component)
+		{
+			return name ? InputSystemGet().ValueGet(name, component) : 0.0f;
+		}
+
+		static int HostInputActionPressed(const char* name)
+		{
+			return name && InputSystemGet().PressedGet(name) ? 1 : 0;
+		}
+
+		static int HostInputConsumeTrigger(const char* name)
+		{
+			return name && InputSystemGet().TriggerConsume(name) ? 1 : 0;
+		}
+
+		static AnimationComponent* AnimationGet(Impl* impl, EntityId entity)
+		{
+			if (!impl || !impl->ScenePtr)
+				return nullptr;
+			return impl->ScenePtr->RegistryGet().TryGet<AnimationComponent>(entity);
+		}
+
+		static int HostAnimationParameterSet(EntityId entity, const char* name, float value)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			return animation && name && AnimationParameterSet(*animation, name, value) ? 1 : 0;
+		}
+
+		static int HostAnimationStateSet(EntityId entity, const char* state, float duration)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			return animation && state && AnimationStateRequest(*animation, state, duration) ? 1 : 0;
+		}
+
+		static int HostAnimationTriggerFire(EntityId entity, const char* name)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			return animation && name && AnimationTriggerFire(*animation, name) ? 1 : 0;
+		}
+
+		static int HostAnimationEventConsume(EntityId entity, char* outEvent, int outSize)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			std::string eventName;
+			if (!animation || !AnimationEventConsume(*animation, eventName))
+				return 0;
+			if (outEvent && outSize > 0)
+			{
+				const std::size_t copyLength = (std::min)(eventName.size(), static_cast<std::size_t>(outSize - 1));
+				std::memcpy(outEvent, eventName.data(), copyLength);
+				outEvent[copyLength] = '\0';
+			}
+			return 1;
+		}
+
+		static void CopyHostString(char* destination, int destinationSize, const std::string& source)
+		{
+			if (!destination || destinationSize <= 0)
+				return;
+			const std::size_t length = (std::min)(source.size(), static_cast<std::size_t>(destinationSize - 1));
+			std::memcpy(destination, source.data(), length);
+			destination[length] = '\0';
+		}
+
+		static int HostAnimationEventEmit(EntityId entity, const char* name, const char* payload)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			return animation && name && AnimationEventEmit(*animation, name, payload ? payload : "") ? 1 : 0;
+		}
+
+		static int HostAnimationEventConsumeRecord(EntityId entity, char* outEvent, int eventSize,
+			char* outPayload, int payloadSize, int* outType, int* outPriority, int* outSource)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			AnimationEventRecord record;
+			if (!animation || !AnimationEventConsumeRecord(*animation, record))
+				return 0;
+			CopyHostString(outEvent, eventSize, record.Name);
+			CopyHostString(outPayload, payloadSize, record.Payload);
+			if (outType) *outType = static_cast<int>(record.PayloadType);
+			if (outPriority) *outPriority = record.Priority;
+			if (outSource) *outSource = static_cast<int>(record.Source);
+			return 1;
+		}
+
+		static int HostControlBoneSetLocal(EntityId entity, int skeletonSlot, const char* bone,
+			const float position[3], const float rotationDegrees[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !bone)
+				return 0;
+			const AssetRegistry& assets = Application::Get().AssetRegistryGet();
+			const glm::vec3 pos = position ? glm::vec3(position[0], position[1], position[2]) : glm::vec3(0.0f);
+			const glm::vec3 rot = rotationDegrees
+				? glm::vec3(rotationDegrees[0], rotationDegrees[1], rotationDegrees[2]) : glm::vec3(0.0f);
+			return RigControlBoneLocalTransformSet(*impl->ScenePtr, assets, entity, skeletonSlot, bone,
+				pos, rot, glm::vec3(1.0f), position != nullptr, rotationDegrees != nullptr, false) ? 1 : 0;
+		}
+
+		static int HostBoneWorldGet(EntityId entity, int skeletonSlot, const char* bone,
+			float outPosition[3], float outRotationDegrees[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !bone)
+				return 0;
+			const AssetRegistry& assets = Application::Get().AssetRegistryGet();
+			glm::mat4 world(1.0f);
+			if (!RigBoneWorldMatrixGetByName(*impl->ScenePtr, assets, entity, skeletonSlot, bone, world))
+				return 0;
+			const TransformDecomposition decomposition = TransformDecomposeGet(world);
+			if (outPosition)
+			{
+				outPosition[0] = decomposition.Position.x;
+				outPosition[1] = decomposition.Position.y;
+				outPosition[2] = decomposition.Position.z;
+			}
+			if (outRotationDegrees)
+			{
+				const glm::vec3 rotation = TransformRotationDegreesGet(decomposition.Rotation);
+				outRotationDegrees[0] = rotation.x;
+				outRotationDegrees[1] = rotation.y;
+				outRotationDegrees[2] = rotation.z;
+			}
+			return 1;
+		}
+
+		static int HostSocketGet(EntityId entity, int skeletonSlot, const char* socket,
+			float outPosition[3], float outRotationDegrees[3], float outScale[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !socket)
+				return 0;
+			const AssetRegistry& assets = Application::Get().AssetRegistryGet();
+			glm::mat4 world(1.0f);
+			if (!RigSocketWorldMatrixGet(*impl->ScenePtr, assets, entity, skeletonSlot, socket, world))
+				return 0;
+			const TransformDecomposition decomposition = TransformDecomposeGet(world);
+			const glm::vec3 rotation = TransformRotationDegreesGet(decomposition.Rotation);
+			if (outPosition)
+			{
+				outPosition[0] = decomposition.Position.x;
+				outPosition[1] = decomposition.Position.y;
+				outPosition[2] = decomposition.Position.z;
+			}
+			if (outRotationDegrees)
+			{
+				outRotationDegrees[0] = rotation.x;
+				outRotationDegrees[1] = rotation.y;
+				outRotationDegrees[2] = rotation.z;
+			}
+			if (outScale)
+			{
+				outScale[0] = decomposition.Scale.x;
+				outScale[1] = decomposition.Scale.y;
+				outScale[2] = decomposition.Scale.z;
+			}
+			return 1;
+		}
+
+		static int HostSocketAttach(EntityId entity, EntityId rigEntity, int skeletonSlot, const char* socket,
+			const float offsetPosition[3], const float offsetRotationDegrees[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !socket || !impl->ScenePtr->RegistryGet().Alive(entity))
+				return 0;
+			SocketAttachmentComponent attachment;
+			attachment.Target = rigEntity;
+			attachment.SkeletonSlot = skeletonSlot;
+			attachment.Socket = socket;
+			if (offsetPosition)
+				attachment.OffsetPosition = glm::vec3(offsetPosition[0], offsetPosition[1], offsetPosition[2]);
+			if (offsetRotationDegrees)
+				attachment.OffsetRotation = glm::vec3(offsetRotationDegrees[0], offsetRotationDegrees[1], offsetRotationDegrees[2]);
+			auto& registry = impl->ScenePtr->RegistryGet();
+			if (auto* existing = registry.TryGet<SocketAttachmentComponent>(entity))
+				*existing = attachment;
+			else
+				registry.Emplace<SocketAttachmentComponent>(entity, attachment);
+			return 1;
+		}
+
+		static int HostPhysicsSolverSet(EntityId entity, const char* solverName, int enabled, float strength)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			if (!solverName)
+				solverName = "";
+			const bool changed = RigPhysicsSolverConfigure(*impl->ScenePtr, entity, solverName, enabled, strength);
+			if (changed && impl->Physics)
+				impl->Physics->Rebuild(*impl->ScenePtr);
+			return changed ? 1 : 0;
+		}
+
+		static int HostPhysicsImpulseApply(EntityId entity, int skeletonSlot, const char* boneName,
+			const float impulse[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !impl->Physics || !impulse)
+				return 0;
+			int boneIndex = -1;
+			if (boneName && *boneName)
+			{
+				RigBoneIndexFindByEntity(*impl->ScenePtr, Application::Get().AssetRegistryGet(),
+					entity, skeletonSlot, boneName, boneIndex);
+			}
+			return impl->Physics->ImpulseApply(*impl->ScenePtr, entity, skeletonSlot, boneIndex,
+				glm::vec3(impulse[0], impulse[1], impulse[2])) ? 1 : 0;
+		}
+
+		static int HostPhysicsContactCountGet()
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			return impl && impl->Physics ? static_cast<int>(impl->Physics->ContactsGet().size()) : 0;
+		}
+
+		static int HostPhysicsContactGet(int index, EntityId* outEntityA, int* outSkeletonSlotA, int* outBoneA,
+			EntityId* outEntityB, int* outSkeletonSlotB, int* outBoneB,
+			float outPoint[3], float outNormal[3], float* outImpulse, int* outSensor)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->Physics)
+				return 0;
+			const auto& contacts = impl->Physics->ContactsGet();
+			if (index < 0 || index >= static_cast<int>(contacts.size()))
+				return 0;
+			const PhysicsContactEvent& event = contacts[static_cast<std::size_t>(index)];
+			if (outEntityA) *outEntityA = event.EntityA;
+			if (outEntityB) *outEntityB = event.EntityB;
+			if (outSkeletonSlotA) *outSkeletonSlotA = event.SkeletonSlotA;
+			if (outSkeletonSlotB) *outSkeletonSlotB = event.SkeletonSlotB;
+			if (outBoneA) *outBoneA = event.BoneA;
+			if (outBoneB) *outBoneB = event.BoneB;
+			if (outPoint)
+			{
+				outPoint[0] = event.Point.x;
+				outPoint[1] = event.Point.y;
+				outPoint[2] = event.Point.z;
+			}
+			if (outNormal)
+			{
+				outNormal[0] = event.Normal.x;
+				outNormal[1] = event.Normal.y;
+				outNormal[2] = event.Normal.z;
+			}
+			if (outImpulse) *outImpulse = event.Impulse;
+			if (outSensor) *outSensor = event.Sensor ? 1 : 0;
+			return 1;
+		}
+
+		static int HostCharacterMove(EntityId entity, const float displacement[3], float deltaTime)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !impl->Physics || !displacement)
+				return 0;
+			return impl->Physics->CharacterMove(*impl->ScenePtr, entity,
+				glm::vec3(displacement[0], displacement[1], displacement[2]), deltaTime) ? 1 : 0;
+		}
+
+		static int HostPhysicsRaycast(const float origin[3], const float direction[3], float maxDistance,
+			EntityId ignoreEntity, float outPoint[3], float outNormal[3], float* outDistance,
+			EntityId* outEntity, int* outSkeletonSlot, int* outBone)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->Physics || !origin || !direction)
+				return 0;
+			PhysicsWorld::RaycastHit hit;
+			if (!impl->Physics->Raycast(
+				glm::vec3(origin[0], origin[1], origin[2]),
+				glm::vec3(direction[0], direction[1], direction[2]),
+				maxDistance, hit, ignoreEntity))
+			{
+				return 0;
+			}
+			if (outPoint)
+			{
+				outPoint[0] = hit.Point.x;
+				outPoint[1] = hit.Point.y;
+				outPoint[2] = hit.Point.z;
+			}
+			if (outNormal)
+			{
+				outNormal[0] = hit.Normal.x;
+				outNormal[1] = hit.Normal.y;
+				outNormal[2] = hit.Normal.z;
+			}
+			if (outDistance) *outDistance = hit.Distance;
+			if (outEntity) *outEntity = hit.Entity;
+			if (outSkeletonSlot) *outSkeletonSlot = hit.SkeletonSlot;
+			if (outBone) *outBone = hit.BoneIndex;
+			return 1;
+		}
+
+		static int HostFootPlacementSolve(EntityId entity, int skeletonSlot, const char* footBone,
+			const char* controlBone, float maxDistance, float groundOffset)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !impl->Physics || !footBone || !controlBone)
+				return 0;
+			return RigFootPlacementSolve(*impl->ScenePtr, Application::Get().AssetRegistryGet(),
+				*impl->Physics, entity, skeletonSlot, footBone, controlBone, maxDistance, groundOffset) ? 1 : 0;
+		}
+
+		static int HostCharacterInputSet(EntityId entity, float moveX, float moveY, int jump)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			return CharacterInputSet(*impl->ScenePtr, entity, moveX, moveY, jump != 0) ? 1 : 0;
+		}
+
+		static int HostCharacterJump(EntityId entity)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			return CharacterJumpRequest(*impl->ScenePtr, entity) ? 1 : 0;
+		}
+
+		static int HostCharacterTeleport(EntityId entity, float x, float y, float z)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !impl->Physics)
+				return 0;
+			return CharacterTeleport(*impl->ScenePtr, *impl->Physics, entity, glm::vec3(x, y, z)) ? 1 : 0;
+		}
+
+		static int HostCharacterEventConsume(EntityId entity, char* outEvent, int outSize)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			std::string eventName;
+			if (!CharacterEventConsume(*impl->ScenePtr, entity, eventName))
+				return 0;
+			if (outEvent && outSize > 0)
+			{
+				std::snprintf(outEvent, static_cast<std::size_t>(outSize), "%s", eventName.c_str());
+			}
+			return 1;
+		}
+
+		static int HostCharacterMovementModeSet(EntityId entity, int mode)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			return CharacterMovementModeSet(*impl->ScenePtr, entity,
+				static_cast<CharacterMovementMode>(glm::clamp(mode, 0, 4))) ? 1 : 0;
+		}
+
+		static int HostCharacterDropThrough(EntityId entity)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			return impl && impl->ScenePtr && CharacterDropThroughRequest(*impl->ScenePtr, entity) ? 1 : 0;
+		}
+
+		static int HostCharacterExternalVelocityAdd(EntityId entity, const float delta[3])
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !delta)
+				return 0;
+			return CharacterExternalVelocityAdd(*impl->ScenePtr, entity,
+				glm::vec3(delta[0], delta[1], delta[2])) ? 1 : 0;
+		}
+
+		static int HostCharacterCameraShake(EntityId entity, float amplitude, float duration)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			CharacterCameraShakeAdd(*impl->ScenePtr, entity, amplitude, duration);
+			return 1;
+		}
+
+		static int HostPhysicsSphereCast(const float origin[3], float radius, const float direction[3],
+			float maxDistance, EntityId ignoreEntity, float outPoint[3], float outNormal[3],
+			float* outDistance, EntityId* outEntity)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->Physics || !origin || !direction)
+				return 0;
+			PhysicsWorld::RaycastHit hit;
+			if (!impl->Physics->SphereCast(glm::vec3(origin[0], origin[1], origin[2]), radius,
+				glm::vec3(direction[0], direction[1], direction[2]), maxDistance, hit, ignoreEntity))
+				return 0;
+			if (outPoint) { outPoint[0] = hit.Point.x; outPoint[1] = hit.Point.y; outPoint[2] = hit.Point.z; }
+			if (outNormal) { outNormal[0] = hit.Normal.x; outNormal[1] = hit.Normal.y; outNormal[2] = hit.Normal.z; }
+			if (outDistance) *outDistance = hit.Distance;
+			if (outEntity) *outEntity = hit.Entity;
+			return 1;
+		}
+
+		static int HostPhysicsCapsuleCast(const float origin[3], float radius, float height,
+			const float direction[3], float maxDistance, EntityId ignoreEntity, float outPoint[3],
+			float outNormal[3], float* outDistance, EntityId* outEntity)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->Physics || !origin || !direction)
+				return 0;
+			PhysicsWorld::RaycastHit hit;
+			if (!impl->Physics->CapsuleCast(glm::vec3(origin[0], origin[1], origin[2]), radius, height,
+				glm::vec3(direction[0], direction[1], direction[2]), maxDistance, hit, ignoreEntity))
+				return 0;
+			if (outPoint) { outPoint[0] = hit.Point.x; outPoint[1] = hit.Point.y; outPoint[2] = hit.Point.z; }
+			if (outNormal) { outNormal[0] = hit.Normal.x; outNormal[1] = hit.Normal.y; outNormal[2] = hit.Normal.z; }
+			if (outDistance) *outDistance = hit.Distance;
+			if (outEntity) *outEntity = hit.Entity;
+			return 1;
+		}
+
+		static int HostPhysicsOverlapSphere(const float origin[3], float radius, EntityId ignoreEntity,
+			EntityId* outEntities, int maxEntities)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->Physics || !origin || !outEntities || maxEntities <= 0)
+				return 0;
+			std::vector<EntityId> entities;
+			impl->Physics->OverlapSphere(glm::vec3(origin[0], origin[1], origin[2]), radius,
+				entities, ignoreEntity);
+			const int count = (std::min)(static_cast<int>(entities.size()), maxEntities);
+			for (int i = 0; i < count; ++i)
+				outEntities[i] = entities[static_cast<std::size_t>(i)];
+			return count;
+		}
+
+		static int HostAnimationEventConsumeData(EntityId entity, char* outEvent, int eventSize,
+			char* outPayload, int payloadSize)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			AnimationComponent* animation = AnimationGet(impl, entity);
+			std::string eventName;
+			std::string payload;
+			if (!animation || !AnimationEventConsumeData(*animation, eventName, payload))
+				return 0;
+			if (outEvent && eventSize > 0)
+				std::snprintf(outEvent, static_cast<std::size_t>(eventSize), "%s", eventName.c_str());
+			if (outPayload && payloadSize > 0)
+				std::snprintf(outPayload, static_cast<std::size_t>(payloadSize), "%s", payload.c_str());
+			return 1;
+		}
+
+		static int HostCharacterHitReaction(EntityId entity, const float impulse[3], const char* solverName)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr || !impl->Physics || !impulse)
+				return 0;
+			return CharacterHitReactionApply(*impl->ScenePtr, *impl->Physics, entity,
+				glm::vec3(impulse[0], impulse[1], impulse[2]), solverName ? solverName : "") ? 1 : 0;
+		}
+
+		static int HostCharacterGetUp(EntityId entity, const char* solverName)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			return CharacterGetUp(*impl->ScenePtr, entity, solverName ? solverName : "") ? 1 : 0;
+		}
+
+		static int HostCharacterFootIkCount(EntityId entity)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			return impl && impl->ScenePtr ? CharacterFootIkCount(*impl->ScenePtr, entity) : 0;
+		}
+
+		static int HostCharacterFootIkConfigGet(EntityId entity, int index, char* outName, int nameSize,
+			char* outFootBone, int footBoneSize, char* outControlBone, int controlBoneSize,
+			char* outChainRootBone, int chainRootBoneSize, float* outRaycastDistance,
+			float* outGroundOffset, float* outWeight, int* outEnabled, int* outAlignToGround)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			const CharacterFootIkConfig* foot = CharacterFootIkConfigGet(*impl->ScenePtr, entity, index);
+			if (!foot)
+				return 0;
+			CopyHostString(outName, nameSize, foot->Name);
+			CopyHostString(outFootBone, footBoneSize, foot->FootBone);
+			CopyHostString(outControlBone, controlBoneSize, foot->ControlBone);
+			CopyHostString(outChainRootBone, chainRootBoneSize, foot->ChainRootBone);
+			if (outRaycastDistance) *outRaycastDistance = foot->RaycastDistance;
+			if (outGroundOffset) *outGroundOffset = foot->GroundOffset;
+			if (outWeight) *outWeight = foot->Weight;
+			if (outEnabled) *outEnabled = foot->Enabled ? 1 : 0;
+			if (outAlignToGround) *outAlignToGround = foot->AlignToGround ? 1 : 0;
+			return 1;
+		}
+
+		static int HostCharacterFootIkConfigSet(EntityId entity, int index, const char* name,
+			const char* footBone, const char* controlBone, const char* chainRootBone,
+			float raycastDistance, float groundOffset, float weight, int enabled, int alignToGround)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return -1;
+			CharacterFootIkConfig config;
+			const CharacterFootIkConfig* existing = CharacterFootIkConfigGet(*impl->ScenePtr, entity, index);
+			config = existing ? *existing : CharacterFootIkConfig{};
+			if (name) config.Name = name;
+			if (footBone) config.FootBone = footBone;
+			if (controlBone) config.ControlBone = controlBone;
+			if (chainRootBone) config.ChainRootBone = chainRootBone;
+			config.RaycastDistance = raycastDistance;
+			config.GroundOffset = groundOffset;
+			config.Weight = weight;
+			config.Enabled = enabled != 0;
+			config.AlignToGround = alignToGround != 0;
+			return CharacterFootIkConfigSet(*impl->ScenePtr, entity, index, config);
+		}
+
+		static int HostCharacterFootIkStateGet(EntityId entity, int index, float outGroundPoint[3],
+			float outGroundNormal[3], int* outGrounded, int* outApplied, float* outWeight)
+		{
+			Impl* impl = ImplGet(g_CurrentHost);
+			if (!impl || !impl->ScenePtr)
+				return 0;
+			CharacterFootIkState state;
+			if (!CharacterFootIkStateGet(*impl->ScenePtr, entity, index, state))
+				return 0;
+			if (outGroundPoint)
+			{
+				outGroundPoint[0] = state.GroundPoint.x;
+				outGroundPoint[1] = state.GroundPoint.y;
+				outGroundPoint[2] = state.GroundPoint.z;
+			}
+			if (outGroundNormal)
+			{
+				outGroundNormal[0] = state.GroundNormal.x;
+				outGroundNormal[1] = state.GroundNormal.y;
+				outGroundNormal[2] = state.GroundNormal.z;
+			}
+			if (outGrounded) *outGrounded = state.Grounded ? 1 : 0;
+			if (outApplied) *outApplied = state.Applied ? 1 : 0;
+			if (outWeight) *outWeight = state.Weight;
+			return 1;
+		}
+
+		static int HostInputDeviceProfileSet(const char* profile)
+		{
+			return profile ? (InputSystemGet().DeviceProfileSet(profile) ? 1 : 0) : 0;
+		}
+
+		static int HostInputBindingConflictGet(const char* actionName, int bindingIndex)
+		{
+			return actionName ? InputSystemGet().BindingConflictActionGet(actionName, bindingIndex) : -1;
+		}
+
+		static int HostInputContextSet(const char* name, int enabled)
+		{
+			return name ? (InputSystemGet().ContextSetEnabled(name, enabled != 0) ? 1 : 0) : 0;
+		}
+
+		static int HostInputContextGet(const char* name)
+		{
+			return name && InputSystemGet().ContextEnabledGet(name) ? 1 : 0;
+		}
+
+		static int HostInputActionEnabledSet(const char* name, int enabled)
+		{
+			return name && InputSystemGet().ActionEnabledSet(name, enabled != 0) ? 1 : 0;
+		}
+
+		static int HostInputActionRebind(const char* name, int bindingIndex, int sourceType,
+			int code, int component)
+		{
+			if (!name)
+				return 0;
+			const int clamped = glm::clamp(sourceType, 0,
+				static_cast<int>(InputSourceType::MouseAxis));
+			return InputSystemGet().ActionRebind(name, bindingIndex,
+				static_cast<InputSourceType>(clamped), code, component) ? 1 : 0;
+		}
+
 		// ---- Module lifecycle ----------------------------------------------
 
 		void HostFill()
@@ -170,7 +759,51 @@ namespace Rune
 			Host.TransformSet = &HostTransformSet;
 			Host.EntityFind = &HostEntityFind;
 			Host.TimeGet = &HostTimeGet;
+			Host.InputActionGet = &HostInputActionGet;
+			Host.InputActionPressed = &HostInputActionPressed;
+			Host.InputConsumeTrigger = &HostInputConsumeTrigger;
+			Host.AnimationParameterSet = &HostAnimationParameterSet;
+			Host.AnimationStateSet = &HostAnimationStateSet;
+			Host.AnimationTriggerFire = &HostAnimationTriggerFire;
+			Host.AnimationEventConsume = &HostAnimationEventConsume;
+			Host.ControlBoneSetLocal = &HostControlBoneSetLocal;
+			Host.BoneWorldGet = &HostBoneWorldGet;
+			Host.SocketGet = &HostSocketGet;
+			Host.SocketAttach = &HostSocketAttach;
+			Host.PhysicsSolverSet = &HostPhysicsSolverSet;
+			Host.PhysicsImpulseApply = &HostPhysicsImpulseApply;
+			Host.PhysicsContactCountGet = &HostPhysicsContactCountGet;
+			Host.PhysicsContactGet = &HostPhysicsContactGet;
+			Host.CharacterMove = &HostCharacterMove;
+			Host.PhysicsRaycast = &HostPhysicsRaycast;
+			Host.FootPlacementSolve = &HostFootPlacementSolve;
+			Host.CharacterInputSet = &HostCharacterInputSet;
+			Host.CharacterJump = &HostCharacterJump;
+			Host.CharacterTeleport = &HostCharacterTeleport;
+			Host.CharacterEventConsume = &HostCharacterEventConsume;
+			Host.InputContextSet = &HostInputContextSet;
+			Host.InputContextGet = &HostInputContextGet;
+			Host.InputActionEnabledSet = &HostInputActionEnabledSet;
+			Host.InputActionRebind = &HostInputActionRebind;
 			Host.UserData = this;
+			Host.CharacterMovementModeSet = &HostCharacterMovementModeSet;
+			Host.CharacterDropThrough = &HostCharacterDropThrough;
+			Host.CharacterExternalVelocityAdd = &HostCharacterExternalVelocityAdd;
+			Host.CharacterCameraShake = &HostCharacterCameraShake;
+			Host.PhysicsSphereCast = &HostPhysicsSphereCast;
+			Host.PhysicsCapsuleCast = &HostPhysicsCapsuleCast;
+			Host.PhysicsOverlapSphere = &HostPhysicsOverlapSphere;
+			Host.AnimationEventConsumeData = &HostAnimationEventConsumeData;
+			Host.InputDeviceProfileSet = &HostInputDeviceProfileSet;
+			Host.InputBindingConflictGet = &HostInputBindingConflictGet;
+			Host.CharacterHitReaction = &HostCharacterHitReaction;
+			Host.CharacterGetUp = &HostCharacterGetUp;
+			Host.CharacterFootIkCount = &HostCharacterFootIkCount;
+			Host.CharacterFootIkConfigGet = &HostCharacterFootIkConfigGet;
+			Host.CharacterFootIkConfigSet = &HostCharacterFootIkConfigSet;
+			Host.CharacterFootIkStateGet = &HostCharacterFootIkStateGet;
+			Host.AnimationEventEmit = &HostAnimationEventEmit;
+			Host.AnimationEventConsumeRecord = &HostAnimationEventConsumeRecord;
 			g_CurrentHost = &Host;
 		}
 
@@ -598,6 +1231,12 @@ namespace Rune
 	bool GameplayModule::IsPlaying() const
 	{
 		return m_Impl && m_Impl->Playing;
+	}
+
+	void GameplayModule::SetPhysicsWorld(PhysicsWorld* physics)
+	{
+		if (m_Impl)
+			m_Impl->Physics = physics;
 	}
 
 	std::filesystem::path GameplayModule::DefaultDllPathGet(const std::filesystem::path& projectDirectory)

@@ -502,7 +502,7 @@ namespace Rune
 	}
 
 	void ViewportRenderer::Render(VkCommandBuffer commandBuffer, const Scene& scene,
-		const AssetRegistry& assets, const ViewportCamera& camera)
+		const AssetRegistry& assets, const ViewportCamera& camera, EntityId onlyEntity)
 	{
 		if (!IsValid() || commandBuffer == VK_NULL_HANDLE)
 			return;
@@ -536,6 +536,8 @@ namespace Rune
 		bool hasCasterBounds = false;
 		const Registry& registry = scene.RegistryGet();
 		registry.EachEntity([&](EntityId entity) {
+			if (onlyEntity != InvalidEntityId && entity != onlyEntity)
+				return;
 			const auto* meshComponent = registry.TryGet<MeshComponent>(entity);
 			const auto* transform = registry.TryGet<TransformComponent>(entity);
 			if (!meshComponent || !transform || !meshComponent->Visible ||
@@ -563,22 +565,11 @@ namespace Rune
 				{
 					if (const SkeletonAsset* skeleton = assets.SkeletonTryGet(skeletonId))
 					{
-						const AnimationAsset* animation = nullptr;
 						const AnimationComponent* animationComponent = registry.TryGet<AnimationComponent>(entity);
-						float animationTime = 0.0f;
-						if (animationComponent)
-						{
-							animationTime = animationComponent->Time;
-							const AssetId clipId = animationComponent->Animation != INVALID_ASSET_ID
-								? animationComponent->Animation
-								: modelAsset->primaryAnimationId;
-							animation = assets.AnimationTryGet(clipId);
-						}
 						if (skeletonId != cachedSkinSkeleton)
 						{
 							EvaluateSkeletonSkinMatrices(
-								*skeleton, animation, animationTime,
-								animationComponent ? &animationComponent->BoneOverrides : nullptr, skinPalette);
+								*skeleton, animationComponent, modelAsset, assets, skinPalette);
 							cachedSkinSkeleton = skeletonId;
 						}
 						const VkDescriptorSet skinnedSet = m_Resources->SkinDescriptorGet(

@@ -18,6 +18,9 @@ namespace Rune
 	class ColliderPoseCache
 	{
 	public:
+		explicit ColliderPoseCache(bool applyPhysicsOverrides = true)
+			: m_ApplyPhysicsOverrides(applyPhysicsOverrides) {}
+
 		const std::vector<glm::mat4>& JointWorldMatricesGet(
 			const Scene& scene,
 			const AssetRegistry& assets,
@@ -41,6 +44,7 @@ namespace Rune
 			}
 		};
 
+		bool m_ApplyPhysicsOverrides = true;
 		std::unordered_map<Key, std::vector<glm::mat4>, KeyHash> m_JointWorlds;
 	};
 
@@ -53,30 +57,50 @@ namespace Rune
 		std::size_t colliderIndex,
 		ColliderPoseCache* poseCache = nullptr);
 
-	// World transform of a physics body origin: either the entity compound body
-	// (collider < 0) or a bone collider body (collider >= 0). The transform
-	// includes the collider's bone-local fit offset/rotation.
+	// World transform of a constraint endpoint frame: the entity transform for
+	// entity endpoints, or the skeleton joint transform for bone endpoints.
 	glm::mat4 PhysicsBodyWorldTransformGet(
 		const Scene& scene,
 		const AssetRegistry& assets,
 		const PhysicsBodyRef& bodyRef,
 		ColliderPoseCache* poseCache = nullptr);
 
-	struct BoneColliderAttachment
+	struct BoneAttachment
 	{
 		const SkeletonAsset* Skeleton = nullptr;
+		int SkeletonSlot = -1;
 		int JointIndex = -1;
 		glm::mat4 EntityWorld{ 1.0f };
 		glm::mat4 MeshLocal{ 1.0f };
-		glm::mat4 ColliderLocal{ 1.0f };
 	};
 
-	// Resolve a bone collider back to its skeleton/joint and the model-space
-	// transforms needed to convert a Jolt body pose into a joint pose.
-	bool BoneColliderAttachmentGet(
+	// Resolve a bone endpoint to its skeleton/joint and the model-space
+	// transforms used to evaluate its world pose.
+	bool BoneAttachmentGet(
 		const Scene& scene,
 		const AssetRegistry& assets,
 		EntityId entity,
-		std::size_t colliderIndex,
-		BoneColliderAttachment& out);
+		int skeletonSlot,
+		int boneIndex,
+		BoneAttachment& out);
+
+	// World transform of a bone pivot (entity world * mesh local * joint world).
+	glm::mat4 PhysicsBoneWorldTransformGet(
+		const Scene& scene,
+		const AssetRegistry& assets,
+		EntityId entity,
+		int skeletonSlot,
+		int boneIndex,
+		ColliderPoseCache* poseCache = nullptr);
+
+	// Builds a collider-local convex hull source point set from loaded mesh
+	// vertices. Entity colliders use the whole model; bone colliders use vertices
+	// primarily weighted to that bone, expressed in bone bind-local space.
+	// Points are deduplicated and limited to a hull-friendly count. Returns false
+	// when the source has fewer than four usable points.
+	bool PhysicsColliderHullFit(
+		const Scene& scene,
+		const AssetRegistry& assets,
+		EntityId entity,
+		ColliderData& collider);
 }

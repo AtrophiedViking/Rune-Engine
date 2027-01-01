@@ -45,8 +45,13 @@ void main()
 
     mat3 normalMatrix = mat3(skinModel);
     vec3 normal = normalize(normalMatrix * inNormal);
-    vec3 tangent = normalize(normalMatrix * inTangent.xyz);
-    vec3 bitangent = normalize(cross(normal, tangent) * inTangent.w);
+    vec3 tangent = vec3(0.0);
+    vec3 bitangent = vec3(0.0);
+    float tangentLength = dot(inTangent.xyz, inTangent.xyz);
+    if (tangentLength > 1e-10)
+        tangent = normalize(normalMatrix * inTangent.xyz);
+    if (dot(tangent, tangent) > 1e-10)
+        bitangent = normalize(cross(normal, tangent) * inTangent.w);
 
     outNormal = normal;
     outTangent = tangent;

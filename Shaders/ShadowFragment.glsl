@@ -1,4 +1,6 @@
 #version 450
+// Depth-only passes have no color attachments; omit the G-buffer MRT outputs.
+#define DEPTH_ONLY_PASS
 #include "LightingCommon.glsl"
 
 // Depth-only directional shadow caster. Only alpha-masked materials need to

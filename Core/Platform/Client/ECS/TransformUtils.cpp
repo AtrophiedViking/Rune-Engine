@@ -42,7 +42,7 @@ namespace Rune
 
 	glm::vec3 TransformRotationDegreesGet(const glm::mat4& rotationMatrix)
 	{
-		return TransformRotationDegreesGet(glm::quat_cast(glm::mat3(rotationMatrix)));
+		return TransformRotationDegreesGet(TransformDecomposeGet(rotationMatrix).Rotation);
 	}
 
 	glm::mat4 TransformMatrixGet(const TransformComponent& transform)
@@ -50,6 +50,39 @@ namespace Rune
 		glm::mat4 matrix = glm::translate(glm::mat4(1.0f), transform.Position)
 			* TransformRotationMatrixGet(transform.Rotation);
 		return glm::scale(matrix, transform.Scale);
+	}
+
+	TransformDecomposition TransformDecomposeGet(const glm::mat4& matrix)
+	{
+		TransformDecomposition out;
+		out.Position = glm::vec3(matrix[3]);
+		const glm::vec3 column0(matrix[0]);
+		const glm::vec3 column1(matrix[1]);
+		const glm::vec3 column2(matrix[2]);
+		out.Scale = {
+			glm::length(column0),
+			glm::length(column1),
+			glm::length(column2)
+		};
+		if (glm::determinant(glm::mat3(matrix)) < 0.0f)
+			out.Scale.x = -out.Scale.x;
+
+		const glm::vec3 inverseScale{
+			std::abs(out.Scale.x) > 0.000001f ? 1.0f / out.Scale.x : 0.0f,
+			std::abs(out.Scale.y) > 0.000001f ? 1.0f / out.Scale.y : 0.0f,
+			std::abs(out.Scale.z) > 0.000001f ? 1.0f / out.Scale.z : 0.0f
+		};
+		const glm::mat3 rotationMatrix(
+			column0 * inverseScale.x,
+			column1 * inverseScale.y,
+			column2 * inverseScale.z);
+		out.Rotation = glm::quat_cast(rotationMatrix);
+		const float rotationLength = glm::length(out.Rotation);
+		if (!std::isfinite(rotationLength) || rotationLength < 0.000001f)
+			out.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+		else
+			out.Rotation = glm::normalize(out.Rotation);
+		return out;
 	}
 
 	glm::mat4 EntityWorldTransformGet(const Scene& scene, EntityId entity)

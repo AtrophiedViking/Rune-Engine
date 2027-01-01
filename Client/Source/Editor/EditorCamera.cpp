@@ -111,6 +111,14 @@ namespace Rune
 		m_Target = position;
 	}
 
+	void EditorCamera::FrameExtents(const glm::vec3& position, float radius)
+	{
+		m_Target = position;
+		const float halfFov = glm::radians(m_FieldOfView) * 0.5f;
+		const float fit = (std::max)(radius, 0.1f) / (std::max)(0.05f, std::tan(halfFov));
+		m_Distance = std::clamp(fit * 1.25f, 0.5f, 100.0f);
+	}
+
 	ViewportCamera EditorCamera::CameraGet(float aspectRatio) const
 	{
 		aspectRatio = (std::max)(aspectRatio, 0.001f);
